@@ -1,0 +1,864 @@
+import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
+import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from '../config/project.js';
+import { BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
+import { createFeatureExtractor } from '../features/handFeatures.js';
+import { createSideStabiliser } from '../features/handSides.js';
+import { HandTracker } from '../input/HandTracker.js';
+import { clamp } from '../lib/math.js';
+import { createStore } from '../lib/store.js';
+import { MidiRenderer } from '../renderers/MidiRenderer.js';
+import { StemRenderer } from '../renderers/StemRenderer.js';
+import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
+import { PRESET_BY_ENGINE } from '../rules/presets.js';
+import { Scheduler } from '../scheduler/Scheduler.js';
+import { BAND_EVENTS, CHORUS_BEATS, DRUM, variantOf } from '../score/bigBandScore.js';
+import { SCENES } from '../score/form.js';
+import { secondsPerBeat } from '../transport/musicalTime.js';
+import { Transport } from '../transport/Transport.js';
+
+const START_LEAD_SECONDS = 0.03;
+const JOIN_LEAD_SECONDS = 0.02;
+const PLAYHEAD_UI_INTERVAL_MS = 40;
+const TRAIL_LENGTH = 26;
+const SWING = 0.62;
+const PARAM_UI_THRESHOLD = 0.006;
+const METER_UI_THRESHOLD = 0.008;
+
+const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
+const SPB = secondsPerBeat(PROJECT.bpm);
+
+const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {} });
+const levelsOf = ({ tier, pins }) =>
+  Object.fromEntries(SECTION_IDS.map((id) => [id, pins[id] ?? TIERS[tier].levels[id]]));
+
+const initialState = () => ({
+  engine: 'stems',
+  // ── big band ──
+  energy: PARAMS.energy.initial,
+  tier: initialBand().tier,
+  pendingTier: null,
+  scene: initialBand().scene,
+  pendingScene: null,
+  levels: levelsOf(initialBand()),
+  pendingLevels: {},
+  pins: {},
+  bar: 0,
+  beat: 0,
+  conductedBeat: null,
+  pulseCount: 0,
+  beatSize: null,
+  leftZone: null,
+  // The cue being held but not yet given: rule id and how far along (0..1, in tenths).
+  armingRule: '',
+  armingProgress: 0,
+  standby: false,
+  countIn: 0,
+  recording: false,
+  // The beating hand fills so much of the picture that its strokes leave the frame.
+  tooClose: false,
+  tracks: TRACKS,
+  midiSupported: MidiRenderer.supported,
+  midiPorts: [],
+  midiPortId: null,
+  midiConnecting: false,
+  selectedTrackIds: TRACKS.map((track) => track.id),
+  activeTrackIds: [],
+  isPlaying: false,
+  tempo: PARAMS.tempo.initial,
+  volume: PARAMS.volume.initial,
+  playhead: 0,
+  rightSpeed: 0,
+  leftHeight: 0.52,
+  beatBpm: null,
+  cameraState: 'idle',
+  cameraMessage: '摄像头未连接',
+  modelState: 'idle',
+  trackerBackend: null,
+  inferenceMs: null,
+  handState: { left: false, right: false, count: 0 },
+  gestureLabel: '等待摄像头',
+  audioNotice: '',
+  presetLabel: PRESET_BY_ENGINE.stems.label,
+  lastTrigger: null,
+  // Comma-joined rule ids (strings keep store updates cheap to compare).
+  activeRules: '',
+  pendingRules: '',
+  leftPose: '',
+  loopSeconds: LOOP_SECONDS,
+});
+
+const gestureLabelFor = (left, right, engine) => {
+  if (right && left) return '双手 · 指挥中';
+  if (right) return engine === 'midi' ? '右手 · 打拍' : '右手 · 速度';
+  if (left) return engine === 'midi' ? '左手 · 提示' : '左手 · 音量';
+  return '等待手势';
+};
+
+const LOOP_BY_ENGINE = {
+  stems: LOOP_SECONDS,
+  midi: CHORUS_BEATS * SPB,
+};
+
+/**
+ * Wires the layers together:
+ *
+ *   HandTracker ─► FeatureExtractor ─► RuleEngine ─► params / intents
+ *                                                     │         │
+ *                                     setParam ◄──────┘         ▼
+ *                                         │                 Scheduler (quantize)
+ *                                         ▼                     │
+ *                              Transport + StemRenderer ◄───────┘
+ *
+ * With the big band (MIDI engine) the conductor does not switch tracks on and
+ * off: every section has three written passages and the session decides which
+ * one each plays. `band.tier` follows how much the conductor asks for and sets
+ * all sections at once; a cue aimed at one section pins it to a level of its
+ * own until the band is taken to either extreme. All of it lands on a bar
+ * line, so the band changes together.
+ *
+ * React only reads `session.store` and calls the public commands below.
+ */
+export class ConductorSession {
+  constructor() {
+    this.store = createStore(initialState());
+    this.params = Object.fromEntries(Object.entries(PARAMS).map(([name, spec]) => [name, spec.initial]));
+    this.band = initialBand();
+    this.requestedTier = this.band.tier;
+
+    this.transport = new Transport(PROJECT, LOOP_SECONDS);
+    this.engines = {
+      stems: new StemRenderer({ tracks: TRACKS, loopSeconds: LOOP_SECONDS }),
+      midi: new MidiRenderer({
+        sections: BIG_BAND_SECTIONS,
+        events: BAND_EVENTS,
+        transport: this.transport,
+        secondsPerBeat: SPB,
+        loopSeconds: LOOP_BY_ENGINE.midi,
+      }),
+    };
+    this.renderer.setVolume(this.params.volume);
+    this.engines.midi.onPortsChanged = () => this.syncMidiPorts();
+    this.scheduler = new Scheduler({
+      transport: this.transport,
+      project: PROJECT,
+      now: () => this.renderer.now,
+      dispatch: (intent, when) => this.executeIntent(intent, when),
+    });
+
+    const tracks = [...TRACKS, ...BIG_BAND_SECTIONS].map((track) => track.id);
+    this.ruleEngines = Object.fromEntries(Object.entries(PRESET_BY_ENGINE).map(([engine, preset]) =>
+      [engine, createRuleEngine(validateRules(preset.rules, { params: PARAMS, tracks }))]));
+    this.applyBand();
+    this.features = createFeatureExtractor();
+    this.sides = createSideStabiliser();
+    this.tracker = new HandTracker(HAND_TRACKING);
+
+    this.stream = null;
+    this.video = null;
+    this.canvas = null;
+    this.drawingUtils = null;
+    this.playheadFrame = 0;
+    this.playheadUiTick = 0;
+    this.inferenceUiTick = 0;
+    this.trail = [];
+    this.countIn = 0;
+  }
+
+  get state() {
+    return this.store.getState();
+  }
+
+  get renderer() {
+    return this.engines[this.state.engine];
+  }
+
+  get ruleEngine() {
+    return this.ruleEngines[this.state.engine];
+  }
+
+  get isBand() {
+    return this.state.engine === 'midi';
+  }
+
+  get trackIds() {
+    return this.state.tracks.map((track) => track.id);
+  }
+
+  // ── sound engine ──────────────────────────────────────────────────────
+
+  /** 'stems' = bundled audio loops (works anywhere); 'midi' = big band via Web MIDI. */
+  async setEngine(engine) {
+    if (engine === this.state.engine || this.state.midiConnecting) return;
+
+    if (engine === 'midi') {
+      this.store.setState({ midiConnecting: true, audioNotice: '' });
+      try {
+        await this.engines.midi.connect();
+      } catch (error) {
+        console.error(error);
+        this.store.setState({ midiConnecting: false, audioNotice: 'MIDI 访问被拒绝，继续使用内置音轨' });
+        return;
+      }
+      this.store.setState({ midiConnecting: false });
+      this.syncMidiPorts();
+      if (!this.engines.midi.portId) {
+        this.store.setState({ audioNotice: '没有可用的 MIDI 端口，请先启用 IAC 驱动程序。继续使用内置音轨' });
+        return;
+      }
+    }
+
+    if (this.state.isPlaying) this.stopPlayback(false);
+    this.ruleEngine.reset();
+    const tracks = engine === 'midi' ? BIG_BAND_SECTIONS : TRACKS;
+    this.transport.setDuration(LOOP_BY_ENGINE[engine]);
+    this.store.setState({
+      engine,
+      tracks,
+      loopSeconds: LOOP_BY_ENGINE[engine],
+      playhead: 0,
+      selectedTrackIds: tracks.map((track) => track.id),
+      activeTrackIds: [],
+      audioNotice: '',
+      presetLabel: PRESET_BY_ENGINE[engine].label,
+      standby: false,
+      bar: 0,
+      beat: 0,
+    });
+    this.renderer.setVolume(this.params.volume);
+    this.renderer.setTempo(this.params.tempo);
+  }
+
+  selectMidiPort(id) {
+    if (this.state.isPlaying) this.stopPlayback(false);
+    this.engines.midi.selectPort(id);
+    this.syncMidiPorts();
+  }
+
+  syncMidiPorts() {
+    const midi = this.engines.midi;
+    this.store.setState({ midiPorts: midi.listPorts(), midiPortId: midi.portId });
+    if (this.state.engine === 'midi' && !midi.portId) {
+      if (this.state.isPlaying) this.stopPlayback(false);
+      this.store.setState({ audioNotice: 'MIDI 端口已断开，请重新选择' });
+    }
+  }
+
+  // ── parameters ────────────────────────────────────────────────────────
+
+  setParam(name, value, { force = false } = {}) {
+    const spec = PARAMS[name];
+    if (!spec) return;
+    const next = clamp(value, spec.min, spec.max);
+    this.params[name] = next;
+
+    if (name === 'tempo') {
+      this.transport.setTempo(next, this.renderer.now);
+      this.renderer.setTempo(next);
+    } else if (name === 'volume') {
+      this.renderer.setVolume(next);
+    } else if (name === 'energy') {
+      this.requestTier(tierFor(next, this.requestedTier));
+    }
+
+    const shown = this.state[name];
+    if (force || Math.abs(shown - next) > PARAM_UI_THRESHOLD) this.store.setState({ [name]: next });
+  }
+
+  setVolumeManual(value) {
+    this.setParam('volume', value, { force: true });
+  }
+
+  // ── big band: who plays what ──────────────────────────────────────────
+
+  /** Send every section the passage it should be on from context time `when`. */
+  applyBand(when) {
+    const levels = levelsOf(this.band);
+    SECTION_IDS.forEach((id) => this.engines.midi.setVariant(id, variantOf(this.band.scene, levels[id]), when));
+    this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene });
+  }
+
+  /** The whole band moves to `tier` on the next bar line. */
+  requestTier(tier) {
+    if (tier === this.requestedTier) return;
+    const rising = tier > this.requestedTier;
+    this.requestedTier = tier;
+    const arrival = this.scheduler.enqueue({ ruleId: 'tier', quantize: 'bar', actions: [{ type: 'setTier', tier }] });
+    if (rising && arrival != null) this.announceArrival(arrival, tier);
+    this.syncPendingRules();
+  }
+
+  setTierManual(tier) {
+    this.setParam('energy', (tier + 0.5) / TIERS.length, { force: true });
+  }
+
+  /** The drummer hears a lift coming: a fill into the bar line and a crash on it. */
+  announceArrival(arrival, tier) {
+    const midi = this.engines.midi;
+    if (!this.isBand || !this.transport.running || levelsOf(this.band).drums === 0) return;
+    this.transport.advance(midi.now);
+    const beatsLeft = (arrival - this.transport.absolute) / SPB;
+    const level = 62 + tier * 8;
+    const fill = [
+      [-2, DRUM.snare, -6], [-2 + SWING, DRUM.snare, -2], [-1, DRUM.tomHigh, 0], [-1 + SWING, DRUM.tomLow, 5],
+    ].filter(([beat]) => -beat < beatsLeft - 0.1);
+    const notes = [...fill, [0, DRUM.crash, 12], [0, DRUM.kick, 4]].map(([beat, note, accent]) => ({
+      at: arrival + beat * SPB,
+      duration: (beat === 0 ? 0.75 : 0.25) * SPB,
+      channel: DRUM_CHANNEL,
+      note,
+      velocity: level + accent,
+      sectionId: 'drums',
+    }));
+    midi.scheduleOneShots(notes);
+  }
+
+  /**
+   * Put one section on a passage of the conductor's choosing (0 = rest). It
+   * stays there, whatever the rest of the band does, until it is released.
+   */
+  setSectionLevel(sectionId, level) {
+    if (!SECTION_IDS.includes(sectionId)) return;
+    this.scheduler.enqueue({
+      ruleId: `manual-${sectionId}`,
+      quantize: level === 0 ? 'beat' : 'bar',
+      actions: [{ type: 'setLevel', track: sectionId, level: clamp(Math.round(level), 0, MAX_LEVEL) }],
+    });
+    this.syncPendingRules();
+  }
+
+  /** Hand a section back to the band: it follows the tiers again. */
+  releaseSection(sectionId) {
+    this.scheduler.enqueue({ ruleId: `manual-${sectionId}`, quantize: 'bar', actions: [{ type: 'releaseLevel', track: sectionId }] });
+    this.syncPendingRules();
+  }
+
+  setScene(scene) {
+    if (!SCENES.some(({ id }) => id === scene)) return;
+    this.scheduler.enqueue({ ruleId: `scene-${scene}`, quantize: 'phrase', actions: [{ type: 'setScene', scene }] });
+    this.syncPendingRules();
+  }
+
+  // ── big band: starting on the conductor's beat ────────────────────────
+
+  /**
+   * Wait for a count-in: the conductor beats one bar and the band enters on
+   * the following downbeat, at the tempo that was shown.
+   */
+  armCountIn() {
+    if (!this.isBand) return;
+    if (this.state.standby) {
+      this.store.setState({ standby: false, countIn: 0 });
+      return;
+    }
+    if (this.state.cameraState !== 'ready') {
+      this.store.setState({ audioNotice: '先启动摄像头，再用右手打一小节预备拍' });
+      return;
+    }
+    if (this.state.isPlaying) this.stopPlayback(true);
+    this.countIn = 0;
+    this.store.setState({ standby: true, countIn: 0, audioNotice: '' });
+  }
+
+  handlePulse(frame) {
+    const { pulseBpm, beatInBar } = frame.features;
+    const now = this.renderer.now;
+    const ictusAt = (frame.events.pulseTime - CONDUCTING.gestureLatencyMs) / 1000;
+    this.store.setState({ pulseCount: this.state.pulseCount + 1 });
+
+    if (this.state.standby) {
+      this.countIn += 1;
+      this.store.setState({ countIn: this.countIn });
+      const lastBeat = beatInBar === PROJECT.beatsPerBar || (beatInBar == null && this.countIn >= CONDUCTING.countInBeats);
+      if (!pulseBpm || !lastBeat) return;
+      this.setParam('tempo', pulseBpm / PROJECT.bpm, { force: true });
+      this.store.setState({ standby: false });
+      void this.startPlayback({ when: Math.max(now + START_LEAD_SECONDS, ictusAt + 60 / pulseBpm), fromTop: true });
+      return;
+    }
+
+    if (!this.transport.running || !pulseBpm) return;
+    // Where was the band when the hand touched the beat? Lean the tempo so the
+    // next beat lands closer; the tempo rule then eases it back to the pulse.
+    this.transport.advance(now);
+    const beats = (this.transport.absolute - Math.max(0, now - ictusAt) * this.transport.tempo) / SPB;
+    const ahead = beats - Math.round(beats);
+    if (Math.abs(ahead) < 0.4) {
+      this.setParam('tempo', this.params.tempo * (1 - clamp(ahead * CONDUCTING.phaseGain, -0.1, 0.1)));
+    }
+  }
+
+  // ── transport ─────────────────────────────────────────────────────────
+
+  async togglePlayback() {
+    const { selectedTrackIds, isPlaying } = this.state;
+    if (!selectedTrackIds.length) {
+      this.store.setState({ audioNotice: '至少选择一条音轨后才能播放' });
+      return;
+    }
+    if (isPlaying) {
+      this.stopPlayback(false);
+      return;
+    }
+    await this.startPlayback();
+  }
+
+  /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
+  async startPlayback({ when: requested, fromTop = false } = {}) {
+    if (this.state.isPlaying) return;
+    if (fromTop) this.transport.stop(this.renderer.now, true);
+    this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
+    try {
+      await this.renderer.ready();
+      const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
+      await Promise.all(trackIds.map((id) => this.renderer.load(id)));
+
+      const now = this.renderer.now;
+      const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS);
+      const position = this.transport.start(now, when);
+      trackIds.forEach((id) => this.renderer.start(id, position, when));
+
+      this.startPlayheadLoop();
+      this.store.setState({
+        isPlaying: true,
+        audioNotice: '',
+        activeTrackIds: this.renderer.activeTrackIds(),
+      });
+    } catch (error) {
+      console.error(error);
+      this.transport.stop(this.renderer.now);
+      this.renderer.stopAll({ immediate: true });
+      this.stopPlayheadLoop();
+      this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+    }
+  }
+
+  stopPlayback(resetPosition = false) {
+    const position = this.transport.stop(this.renderer.now, resetPosition);
+    this.scheduler.flush();
+    this.stopPlayheadLoop();
+    this.renderer.stopAll();
+    this.store.setState({
+      isPlaying: false,
+      playhead: clamp(position / this.transport.duration, 0, 1),
+      activeTrackIds: [],
+      ...this.barBeat(position),
+    });
+    this.syncPendingRules();
+  }
+
+  barBeat(position) {
+    const beats = Math.floor(position / SPB + 1e-6);
+    return { bar: Math.floor(beats / PROJECT.beatsPerBar), beat: beats % PROJECT.beatsPerBar };
+  }
+
+  startPlayheadLoop() {
+    if (this.playheadFrame) return;
+    const frame = (time) => {
+      if (!this.transport.running) {
+        this.playheadFrame = 0;
+        return;
+      }
+      if (time - this.playheadUiTick > PLAYHEAD_UI_INTERVAL_MS) {
+        const position = this.transport.advance(this.renderer.now);
+        this.store.setState({ playhead: clamp(position / this.transport.duration, 0, 1), ...this.barBeat(position) });
+        this.playheadUiTick = time;
+      }
+      this.playheadFrame = requestAnimationFrame(frame);
+    };
+    this.playheadFrame = requestAnimationFrame(frame);
+  }
+
+  stopPlayheadLoop() {
+    if (this.playheadFrame) cancelAnimationFrame(this.playheadFrame);
+    this.playheadFrame = 0;
+  }
+
+  // ── tracks ────────────────────────────────────────────────────────────
+
+  toggleTrack(trackId) {
+    if (this.isBand) {
+      // A section of the band is never switched off; it is cut, or given back to the band.
+      if (this.state.levels[trackId] > 0) this.setSectionLevel(trackId, 0);
+      else if (TIERS[this.band.tier].levels[trackId] > 0) this.releaseSection(trackId);
+      else this.setSectionLevel(trackId, 1);
+      return undefined;
+    }
+    const enabled = this.state.selectedTrackIds.includes(trackId);
+    return this.setTrackEnabled(trackId, !enabled);
+  }
+
+  /**
+   * Arm or disarm a track. While playing, an armed track joins at `when`
+   * (default: right away) in phase with the transport.
+   */
+  async setTrackEnabled(trackId, enabled, when) {
+    if (!this.trackIds.includes(trackId)) return;
+    const selected = this.state.selectedTrackIds;
+    if (selected.includes(trackId) === enabled) return;
+
+    const nextSelected = enabled
+      ? this.trackIds.filter((id) => id === trackId || selected.includes(id))
+      : selected.filter((id) => id !== trackId);
+    this.store.setState({ selectedTrackIds: nextSelected, audioNotice: '' });
+
+    if (!enabled) {
+      this.renderer.stop(trackId, { when });
+      if (nextSelected.length === 0 && this.state.isPlaying) this.stopPlayback(false);
+      else this.store.setState({ activeTrackIds: this.renderer.activeTrackIds() });
+      return;
+    }
+
+    if (!this.state.isPlaying) return;
+
+    const needsLoad = !this.renderer.isLoaded(trackId);
+    if (needsLoad) this.store.setState({ audioNotice: '正在载入音轨…' });
+    try {
+      await this.renderer.ready();
+      await this.renderer.load(trackId);
+      // The user may have disarmed the track or stopped while it loaded.
+      if (!this.state.selectedTrackIds.includes(trackId) || !this.transport.running) return;
+
+      const now = this.renderer.now;
+      const joinAt = Math.max(when ?? 0, now + JOIN_LEAD_SECONDS);
+      this.renderer.start(trackId, this.transport.positionAt(joinAt, now), joinAt);
+      this.store.setState({ audioNotice: '', activeTrackIds: this.renderer.activeTrackIds() });
+    } catch (error) {
+      console.error(error);
+      this.store.setState({ audioNotice: '音轨加载失败，请检查本地音频文件' });
+    }
+  }
+
+  // ── rule intents ──────────────────────────────────────────────────────
+
+  executeIntent(intent, when) {
+    intent.actions.forEach((action) => {
+      switch (action.type) {
+        case 'enableTrack':
+          this.setTrackEnabled(action.track, true, when);
+          break;
+        case 'disableTrack':
+          this.setTrackEnabled(action.track, false, when);
+          break;
+        case 'toggleTrack':
+          this.setTrackEnabled(action.track, !this.state.selectedTrackIds.includes(action.track), when);
+          break;
+        case 'setParam':
+          this.setParam(action.target, action.value, { force: true });
+          break;
+        case 'setLevel':
+          this.band.pins = { ...this.band.pins, [action.track]: action.level };
+          this.applyBand(when);
+          break;
+        case 'releaseLevel': {
+          const { [action.track]: released, ...pins } = this.band.pins;
+          this.band.pins = pins;
+          this.applyBand(when);
+          break;
+        }
+        case 'setTier':
+          this.band.tier = action.tier;
+          // Taking the whole band to a whisper or to the shout takes everyone along.
+          if (action.tier === 0 || action.tier === TIERS.length - 1) this.band.pins = {};
+          this.applyBand(when);
+          break;
+        case 'setScene':
+          this.band.scene = action.scene;
+          this.applyBand(when);
+          break;
+        case 'releaseAll':
+          this.band.pins = {};
+          this.applyBand(when);
+          break;
+        case 'stopPlayback':
+          // Let the bar finish sounding, then put the band down.
+          if (this.transport.running) setTimeout(() => this.stopPlayback(true), Math.max(0, (when - this.renderer.now) * 1000));
+          break;
+        default:
+          console.warn('[ConductorSession] unknown action', action);
+      }
+    });
+    this.syncPendingRules();
+    if (intent.ruleId) this.store.setState({ lastTrigger: { ruleId: intent.ruleId, at: when } });
+  }
+
+  syncPendingRules() {
+    const intents = this.scheduler.pendingIntents();
+    const pending = intents.map((intent) => intent.ruleId).filter(Boolean);
+    const actions = intents.flatMap((intent) => intent.actions);
+    const last = (type) => actions.filter((action) => action.type === type).at(-1);
+    const pendingLevels = {};
+    actions.forEach((action) => {
+      if (action.type === 'setLevel') pendingLevels[action.track] = action.level;
+      if (action.type === 'releaseLevel') pendingLevels[action.track] = TIERS[this.band.tier].levels[action.track];
+    });
+    const same = JSON.stringify(pendingLevels) === JSON.stringify(this.state.pendingLevels);
+    this.store.setState({
+      pendingRules: [...new Set(pending)].join(','),
+      pendingTier: last('setTier')?.tier ?? null,
+      pendingScene: last('setScene')?.scene ?? null,
+      ...(same ? {} : { pendingLevels }),
+    });
+  }
+
+  // ── camera & gestures ─────────────────────────────────────────────────
+
+  async startCamera(video, canvas) {
+    const { cameraState } = this.state;
+    if (cameraState === 'ready' || cameraState === 'loading') return;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.store.setState({ cameraState: 'error', cameraMessage: '当前浏览器不支持摄像头' });
+      return;
+    }
+
+    this.store.setState({ cameraState: 'loading', cameraMessage: '正在连接摄像头', audioNotice: '' });
+    this.video = video;
+    this.canvas = canvas;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        // A high frame rate matters more than detail: it shortens the exposure, so a
+        // moving hand is less of a smear, and gives the tracker more frames to work with.
+        video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 } },
+        audio: false,
+      });
+      this.stream = stream;
+      video.srcObject = stream;
+      await video.play();
+
+      if (!this.tracker.backend) this.store.setState({ modelState: 'loading' });
+      const backend = await this.tracker.init();
+
+      this.store.setState({
+        modelState: 'ready',
+        trackerBackend: backend,
+        cameraState: 'ready',
+        cameraMessage: '实时识别中',
+        gestureLabel: '等待手势',
+      });
+      this.tracker.start(video, (frame) => this.handleHandFrame(frame));
+    } catch (error) {
+      console.error(error);
+      this.releaseStream();
+      this.store.setState({
+        cameraState: 'error',
+        cameraMessage: error?.name === 'NotAllowedError' ? '摄像头权限被拒绝' : '摄像头启动失败',
+        gestureLabel: '请检查摄像头',
+        modelState: this.tracker.backend ? 'ready' : 'idle',
+      });
+    }
+  }
+
+  stopCamera() {
+    this.tracker.stop();
+    this.releaseStream();
+    this.clearOverlay();
+    this.features.reset();
+    this.store.setState({
+      cameraState: 'idle',
+      cameraMessage: '摄像头未连接',
+      handState: { left: false, right: false, count: 0 },
+      gestureLabel: '等待摄像头',
+      rightSpeed: 0,
+      beatBpm: null,
+      activeRules: '',
+      leftPose: '',
+      leftZone: null,
+      armingRule: '',
+      armingProgress: 0,
+      conductedBeat: null,
+      beatSize: null,
+      standby: false,
+    });
+    this.trail = [];
+    this.sides.reset();
+    Object.values(this.ruleEngines).forEach((engine) => engine.reset());
+    this.setParam('tempo', 1, { force: true });
+  }
+
+  releaseStream() {
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+    if (this.video) this.video.srcObject = null;
+  }
+
+  handleHandFrame(raw) {
+    // The band is conducted with two hands doing different jobs, so which hand
+    // is which must not flicker; the audio loops keep the tracker's own labels.
+    const result = this.isBand ? this.sides.update(raw) : raw;
+    const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
+    this.drawOverlay(result.hands, frame);
+    const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
+    Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
+    intents.forEach((intent) => this.scheduler.enqueue(intent));
+    if (intents.length) this.syncPendingRules();
+    if (this.isBand && frame.events.pulse) this.handlePulse(frame);
+
+    const left = frame.hands.left.present;
+    const right = frame.hands.right.present;
+    const state = this.state;
+    const update = {};
+
+    if (state.handState.left !== left || state.handState.right !== right || state.handState.count !== frame.count) {
+      update.handState = { left, right, count: frame.count };
+    }
+    update.gestureLabel = gestureLabelFor(left, right, state.engine);
+    update.leftZone = left ? frame.hands.left.zone : null;
+    if (right && this.isBand) {
+      const [wrist, , , , , , , , , knuckle] = frame.hands.right.landmarks;
+      const length = Math.hypot(wrist.x - knuckle.x, wrist.y - knuckle.y);
+      // Hysteresis, so the hint does not blink at the threshold.
+      update.tooClose = length > (state.tooClose ? 0.13 : 0.16);
+    }
+    update.armingRule = arming?.ruleId ?? '';
+    update.armingProgress = arming ? Math.round(arming.progress * 10) / 10 : 0;
+    update.leftPose = left ? frame.hands.left.pose : '';
+    // Triggers are one-frame impulses; only continuous rules are shown as active.
+    update.activeRules = active.filter((id) => !intents.some((intent) => intent.ruleId === id)).join(',');
+
+    const { rightMotion, leftHeightSmoothed, pulseBpm, beatInBar, beatSize } = frame.features;
+    const beatBpm = this.isBand ? pulseBpm : frame.features.beatBpm;
+    update.conductedBeat = beatInBar;
+    if (beatSize == null || state.beatSize == null || Math.abs(state.beatSize - beatSize) > 0.03) update.beatSize = beatSize;
+    if (Math.abs(state.rightSpeed - rightMotion) > METER_UI_THRESHOLD || (rightMotion === 0 && state.rightSpeed !== 0)) {
+      update.rightSpeed = rightMotion;
+    }
+    if (Math.abs(state.leftHeight - leftHeightSmoothed) > METER_UI_THRESHOLD) {
+      update.leftHeight = leftHeightSmoothed;
+    }
+    update.beatBpm = beatBpm == null ? null : Math.round(beatBpm);
+
+    if (result.timestamp - this.inferenceUiTick > 500) {
+      update.inferenceMs = Math.round(result.inferenceMs);
+      this.inferenceUiTick = result.timestamp;
+    }
+
+    this.store.setState(update);
+  }
+
+  drawOverlay(hands, frame) {
+    const canvas = this.canvas;
+    const video = this.video;
+    if (!canvas || !video) return;
+
+    const width = video.videoWidth || 640;
+    const height = video.videoHeight || 360;
+    if (canvas.width !== width || canvas.height !== height || !this.drawingUtils) {
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      this.drawingUtils = context ? new DrawingUtils(context) : null;
+    }
+
+    const context = canvas.getContext('2d');
+    context?.clearRect(0, 0, canvas.width, canvas.height);
+    hands.forEach(({ landmarks, side }) => {
+      const color = side === 'right' ? '#f0b84d' : '#78d7c7';
+      this.drawingUtils?.drawConnectors(landmarks, HandLandmarker.HAND_CONNECTIONS, { color, lineWidth: 3 });
+      this.drawingUtils?.drawLandmarks(landmarks, { color: '#f9f7ef', fillColor: color, lineWidth: 1, radius: 4 });
+    });
+    if (context && this.isBand) this.drawConducting(context, frame, canvas.width, canvas.height);
+  }
+
+  /**
+   * What the tracker makes of the hands, drawn where they are: the path of the
+   * beating hand with each ictus it counted, and where the left hand points.
+   * The canvas is mirrored by CSS, so x is flipped back to camera space.
+   */
+  drawConducting(context, frame, width, height) {
+    const { left, right } = frame.hands;
+    if (right.present) {
+      this.trail.push({ x: (1 - right.x) * width, y: right.y * height, pulse: frame.events.pulse, beat: frame.features.beatInBar });
+      if (this.trail.length > TRAIL_LENGTH) this.trail.shift();
+    } else {
+      this.trail = [];
+    }
+    context.lineCap = 'round';
+    this.trail.forEach((point, index) => {
+      const age = (index + 1) / this.trail.length;
+      const previous = this.trail[index - 1];
+      if (previous) {
+        context.strokeStyle = `rgba(232, 180, 90, ${age * 0.9})`;
+        context.lineWidth = 2 + age * 7;
+        context.beginPath();
+        context.moveTo(previous.x, previous.y);
+        context.lineTo(point.x, point.y);
+        context.stroke();
+      }
+      if (point.pulse) {
+        context.fillStyle = `rgba(255, 244, 214, ${0.35 + age * 0.65})`;
+        context.beginPath();
+        context.arc(point.x, point.y, point.beat === 1 ? 18 : 12, 0, Math.PI * 2);
+        context.fill();
+      }
+    });
+    if (left.present) {
+      const cueing = left.pose !== 'open' && left.pose !== 'unknown';
+      context.strokeStyle = cueing ? '#ff7a59' : 'rgba(241, 228, 200, 0.85)';
+      context.lineWidth = cueing ? 6 : 3;
+      context.beginPath();
+      context.arc((1 - left.x) * width, left.y * height, cueing ? 34 : 26, 0, Math.PI * 2);
+      context.stroke();
+    }
+  }
+
+  clearOverlay() {
+    const canvas = this.canvas;
+    canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // ── lifecycle & debug ─────────────────────────────────────────────────
+
+  debugSnapshot() {
+    const now = this.renderer.now;
+    return {
+      now,
+      transport: {
+        running: this.transport.running,
+        position: this.transport.advance(now),
+        tempo: this.transport.tempo,
+        bbt: this.transport.bbt(now),
+      },
+      renderer: this.renderer.debugSnapshot(),
+      band: { ...this.band, levels: levelsOf(this.band) },
+      pendingIntents: this.scheduler.pendingCount(),
+      trackerBackend: this.tracker.backend,
+    };
+  }
+
+  /**
+   * Record what the camera sees of the hands, for tuning the recognisers
+   * against real conducting. Second call stops and returns the frames.
+   */
+  toggleRecording() {
+    if (!this.state.recording) {
+      this.tracker.startRecording();
+      this.store.setState({ recording: true });
+      return null;
+    }
+    this.store.setState({ recording: false });
+    return this.tracker.stopRecording();
+  }
+
+  /** Idempotent; the session can be used again afterwards (React StrictMode). */
+  dispose() {
+    this.tracker.dispose();
+    this.releaseStream();
+    this.scheduler.dispose();
+    this.stopPlayheadLoop();
+    this.transport.stop(this.renderer.now);
+    Object.values(this.engines).forEach((renderer) => void renderer.dispose());
+    this.features.reset();
+    Object.values(this.ruleEngines).forEach((engine) => engine.reset());
+    // The engine resets to stems: MIDI access is requested again on demand.
+    const { volume } = this.state;
+    this.store.setState({ ...initialState(), volume });
+    this.band = initialBand();
+    this.requestedTier = this.band.tier;
+    this.params.energy = PARAMS.energy.initial;
+    this.applyBand();
+    this.params.tempo = PARAMS.tempo.initial;
+    this.transport.setTempo(PARAMS.tempo.initial, 0);
+    this.engines.stems.tempo = PARAMS.tempo.initial;
+  }
+}

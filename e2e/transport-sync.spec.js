@@ -10,9 +10,41 @@ const readTransportState = (page) =>
       .map((track) => Number(track.dataset.trackPhase)),
   }));
 
+/**
+ * Real alignment check: at constant tempo 1, a looping source started at
+ * context time `startAt` from buffer `offset` plays position
+ * (offset + t - startAt) mod loop. Two sources are in phase iff
+ * (offset - startAt) mod loop is equal. Compared in samples.
+ */
+const readSourcePhases = (page) =>
+  page.evaluate(() => {
+    const { renderer, transport } = window.__conductorDebug.snapshot();
+    const loop = renderer.loopSeconds;
+    const anchor = (value) => ((value % loop) + loop) % loop;
+    return {
+      tempo: transport.tempo,
+      sampleRate: renderer.sampleRate,
+      loopSeconds: loop,
+      sources: renderer.sources.map((source) => ({
+        trackId: source.trackId,
+        anchor: anchor(source.offset - source.startAt),
+        loopEnd: source.loopEnd,
+        bufferDuration: source.bufferDuration,
+      })),
+    };
+  });
+
+const maxAnchorSpreadSamples = ({ sources, sampleRate, loopSeconds }) => {
+  const anchors = sources.map((source) => source.anchor);
+  let spread = Math.max(...anchors) - Math.min(...anchors);
+  spread = Math.min(spread, loopSeconds - spread); // circular distance
+  return spread * sampleRate;
+};
+
 test('keeps every selected loop aligned when a track rejoins mid-play', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
   await page.waitForTimeout(900);
 
   const secondTrack = page.locator('.track-card').nth(1);
@@ -30,4 +62,26 @@ test('keeps every selected loop aligned when a track rejoins mid-play', async ({
   expect(phaseSpread).toBe(0);
   expect(transportState.position).toBeGreaterThan(0);
   expect(transportState.pitchEngine).toBe('soundtouch-audioworklet');
+
+  const phases = await readSourcePhases(page);
+  expect(phases.tempo).toBe(1);
+  expect(phases.sources).toHaveLength(3);
+  // The rejoined track must start within one sample of the running ones.
+  // (Before the transport fix it was ~0.03 s ≈ 1300+ samples late.)
+  expect(maxAnchorSpreadSamples(phases)).toBeLessThan(1);
+});
+
+test('loops are exactly 8 bars at 90 BPM', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+
+  const phases = await readSourcePhases(page);
+  const barsSeconds = 8 * 4 * (60 / 90);
+  expect(Math.abs(phases.loopSeconds - barsSeconds)).toBeLessThan(1e-9);
+  for (const source of phases.sources) {
+    // Decoded length may differ by resampling rounding only.
+    expect(Math.abs(source.bufferDuration - barsSeconds)).toBeLessThan(2 / phases.sampleRate);
+    expect(Math.abs(source.loopEnd - barsSeconds)).toBeLessThan(2 / phases.sampleRate);
+  }
 });
