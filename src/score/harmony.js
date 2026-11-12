@@ -1,0 +1,116 @@
+/**
+ * Chord vocabulary for the big band chart. Every line and voicing in the
+ * arrangement is derived from these tables, so changing a chord symbol in
+ * form.js re-harmonises all sixteen parts.
+ *
+ * Intervals are semitones above the root:
+ *   guide    3rd and 7th, the notes that define the chord
+ *   colours  the extensions a voicing adds to the guide tones
+ *   scale    what passing notes may use (avoid notes left out)
+ *   fifth    what the bass uses as its fifth
+ */
+const QUALITIES = {
+  maj9: { guide: [4, 11], colours: [2, 7], scale: [0, 2, 4, 7, 9, 11], fifth: 7 },
+  'maj7#11': { guide: [4, 11], colours: [2, 6], scale: [0, 2, 4, 6, 7, 9, 11], fifth: 7 },
+  m9: { guide: [3, 10], colours: [2, 7], scale: [0, 2, 3, 5, 7, 9, 10], fifth: 7 },
+  m11: { guide: [3, 10], colours: [5, 2], scale: [0, 2, 3, 5, 7, 9, 10], fifth: 7 },
+  m7b5: { guide: [3, 10], colours: [6, 5], scale: [0, 1, 3, 5, 6, 8, 10], fifth: 6 },
+  13: { guide: [4, 10], colours: [2, 9], scale: [0, 2, 4, 7, 9, 10], fifth: 7 },
+  '13#11': { guide: [4, 10], colours: [6, 9], scale: [0, 2, 4, 6, 7, 9, 10], fifth: 7 },
+  '13b9': { guide: [4, 10], colours: [1, 9], scale: [0, 1, 3, 4, 6, 7, 9, 10], fifth: 7 },
+  '7alt': { guide: [4, 10], colours: [3, 8], scale: [0, 1, 3, 4, 6, 8, 10], fifth: 8 },
+};
+
+const ROOTS = {
+  C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11,
+};
+
+const NOTE_NAME = /^([A-G](?:#|b)?)(-?\d)$/;
+
+/** 'F#4' -> 66 (C4 = 60). */
+export const n = (name) => {
+  const [, pitch, octave] = name.match(NOTE_NAME);
+  return ROOTS[pitch] + (Number(octave) + 1) * 12;
+};
+
+const pcs = (root, intervals) => intervals.map((interval) => (root + interval) % 12);
+
+export const parseChord = (symbol) => {
+  const [, rootName, qualityName] = symbol.match(/^([A-G][b#]?)(.+)$/);
+  const quality = QUALITIES[qualityName];
+  if (!quality) throw new Error(`Unknown chord quality in "${symbol}"`);
+  const root = ROOTS[rootName];
+  const guide = pcs(root, quality.guide);
+  const colours = pcs(root, quality.colours);
+  return {
+    symbol,
+    root,
+    guide,
+    colours,
+    voicing: [...guide, ...colours],
+    scale: pcs(root, quality.scale),
+    fifth: (root + quality.fifth) % 12,
+  };
+};
+
+/** The pitch class member nearest to `pitch`; ties resolve downwards. */
+export const nearest = (pitch, pitchClasses) => {
+  for (let distance = 0; distance < 12; distance += 1) {
+    if (pitchClasses.includes((pitch - distance + 120) % 12)) return pitch - distance;
+    if (pitchClasses.includes((pitch + distance + 120) % 12)) return pitch + distance;
+  }
+  return pitch;
+};
+
+/**
+ * Close voicing hanging from `lead`: chord members walking down from the top,
+ * no pitch class twice, nothing a semitone from the note above it.
+ */
+export const closeVoicing = (lead, chord, count) => {
+  const voices = [lead];
+  const members = [...chord.voicing, chord.root];
+  for (let pitch = lead - 2; voices.length < count && lead - pitch < 24; pitch -= 1) {
+    const pitchClass = (pitch + 120) % 12;
+    const taken = voices.some((voice) => voice % 12 === pitchClass);
+    if (members.includes(pitchClass) && !taken && voices.at(-1) - pitch >= 2) voices.push(pitch);
+  }
+  while (voices.length < count) voices.push(voices.at(-count + voices.length - 1) - 12);
+  return voices;
+};
+
+const permutations = (list) => (list.length < 2
+  ? [list]
+  : list.flatMap((item, index) =>
+    permutations([...list.slice(0, index), ...list.slice(index + 1)]).map((rest) => [item, ...rest])));
+
+/** Smallest interval allowed at the bottom of a voicing before it turns to mud. */
+const lowIntervalLimit = (lower) => (lower < 52 ? 5 : lower < 58 ? 3 : 2);
+
+/**
+ * Pad voicing from `pitchClasses`, chosen for the least total movement from
+ * `previous` (descending pitch order). This is what makes a chord change
+ * sound like lines moving rather than a block jumping.
+ */
+export const voiceLead = (previous, pitchClasses, [low, high]) => {
+  let best = null;
+  let bestCost = Infinity;
+  permutations(pitchClasses).forEach((order) => {
+    const voices = order.map((pitchClass, index) => {
+      const target = previous[index] ?? high - index * 5;
+      const candidate = nearest(target, [pitchClass]);
+      return candidate > high ? candidate - 12 : candidate < low ? candidate + 12 : candidate;
+    });
+    const spaced = voices.every((voice, index) =>
+      index === 0 || voices[index - 1] - voice >= lowIntervalLimit(voice));
+    if (!spaced) return;
+    const cost = voices.reduce((sum, voice, index) => sum + Math.abs(voice - (previous[index] ?? voice)), 0);
+    if (cost < bestCost) {
+      best = voices;
+      bestCost = cost;
+    }
+  });
+  if (best) return best;
+  // Nothing near the previous voicing fits: restart from a clean open spacing.
+  return previous.length ? voiceLead([], pitchClasses, [low, high]) : pitchClasses.map((pitchClass, index) =>
+    nearest(high - index * 6, [pitchClass]));
+};
