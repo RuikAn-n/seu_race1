@@ -11,10 +11,10 @@ export const createLandmarker = async (config, { useModule = false } = {}) => {
   // fully-qualified URLs are left alone (and behave identically in builds).
   const wasmBase = new URL(config.wasmPath, self.location.href).href;
   const vision = await FilesetResolver.forVisionTasks(wasmBase, useModule);
-  return HandLandmarker.createFromOptions(vision, {
+  const create = (delegate) => HandLandmarker.createFromOptions(vision, {
     baseOptions: {
       modelAssetPath: config.modelPath,
-      delegate: 'CPU',
+      delegate,
     },
     runningMode: 'VIDEO',
     numHands: config.numHands,
@@ -22,6 +22,13 @@ export const createLandmarker = async (config, { useModule = false } = {}) => {
     minHandPresenceConfidence: config.minHandPresenceConfidence,
     minTrackingConfidence: config.minTrackingConfidence,
   });
+  if (config.delegate !== 'GPU') return create('CPU');
+  try {
+    return await create('GPU');
+  } catch (error) {
+    console.warn('[HandTracker] GPU delegate unavailable, using CPU:', error);
+    return create('CPU');
+  }
 };
 
 /** Strip a MediaPipe result down to structured-clone-friendly plain data. */

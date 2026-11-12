@@ -22,6 +22,8 @@ import { classifyPose } from './handPose.js';
  *     pulseBpm,         // tempo from the conducted beat pattern, or null
  *     beatInBar,        // 1..4 once the pattern's downbeat is recognised, else null
  *     beatSize,         // 0..1 height of the beat pattern, or null
+ *     leftSpeed,        // how fast each palm is moving (picture widths per second),
+ *     rightSpeed,       //   null until it has been seen for two frames
  *   },
  *   events: { ictus, pulse, pulseTime }   // one-frame impulses
  * }
@@ -48,6 +50,36 @@ const palmPoint = (landmarks) => ({
   y: (landmarks[0].y + landmarks[9].y) / 2,
 });
 
+/** Wrist to middle knuckle: how large the hand is in the picture. */
+const handLength = (landmarks) => Math.hypot(landmarks[0].x - landmarks[9].x, landmarks[0].y - landmarks[9].y);
+
+const SPEED_SMOOTHING = 0.35;
+
+/** Smoothed speed of a point, in picture widths per second; null while unseen. */
+const createSpeedometer = () => {
+  let previous = null;
+  let speed = null;
+  return {
+    reset() {
+      previous = null;
+      speed = null;
+    },
+    update(point, time) {
+      if (!point) {
+        previous = null;
+        speed = null;
+        return null;
+      }
+      if (previous && time > previous.time) {
+        const now = Math.hypot(point.x - previous.x, point.y - previous.y) / Math.max((time - previous.time) / 1000, MIN_FRAME_SECONDS);
+        speed = speed == null ? now : lerp(speed, now, SPEED_SMOOTHING);
+      }
+      previous = { ...point, time };
+      return speed;
+    },
+  };
+};
+
 export const createFeatureExtractor = () => {
   let motion = 0;
   let previousRightWrist = null;
@@ -55,6 +87,7 @@ export const createFeatureExtractor = () => {
   let leftZone = null;
   const beatDetector = createBeatDetector();
   const beatPattern = createBeatPatternTracker();
+  const speedometers = { left: createSpeedometer(), right: createSpeedometer() };
 
   const reset = () => {
     motion = 0;
@@ -62,12 +95,15 @@ export const createFeatureExtractor = () => {
     leftZone = null;
     beatDetector.reset();
     beatPattern.reset();
+    speedometers.left.reset();
+    speedometers.right.reset();
   };
 
   /**
    * @param {{ timestamp: number, hands: { side: 'left'|'right', landmarks: object[] }[] }} input
+   * @param {{ bandBpm?: number }} [context] the tempo currently being played
    */
-  const update = ({ timestamp, hands }) => {
+  const update = ({ timestamp, hands }, { bandBpm } = {}) => {
     const right = hands.find((hand) => hand.side === 'right');
     const left = hands.find((hand) => hand.side === 'left');
 
@@ -83,6 +119,8 @@ export const createFeatureExtractor = () => {
         pulseBpm: null,
         beatInBar: null,
         beatSize: null,
+        leftSpeed: speedometers.left.update(left ? palmPoint(left.landmarks) : null, timestamp),
+        rightSpeed: speedometers.right.update(right ? palmPoint(right.landmarks) : null, timestamp),
       },
       events: { ictus: false, pulse: false, pulseTime: null },
     };
@@ -106,7 +144,7 @@ export const createFeatureExtractor = () => {
     frame.events.ictus = beat.ictus;
     frame.features.beatBpm = beat.bpm;
 
-    const pattern = beatPattern.update(right ? palmPoint(right.landmarks) : null, timestamp);
+    const pattern = beatPattern.update(right ? { ...palmPoint(right.landmarks), scale: handLength(right.landmarks) } : null, timestamp, bandBpm);
     frame.events.pulse = pattern.ictus;
     frame.events.pulseTime = pattern.ictusTime;
     frame.features.pulseBpm = pattern.bpm;

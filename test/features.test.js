@@ -103,7 +103,7 @@ describe('stage zones', () => {
     assert.equal(zoneAt(0.7, 0.1), 'trumpets'); // back row
     assert.equal(zoneAt(0.2, 0.85), 'piano'); // rhythm section on the left
     assert.equal(zoneAt(0.2, 0.1), 'drums');
-    assert.equal(zoneAt(0.03, 0.2), 'form:B');
+    assert.equal(zoneAt(0.03, 0.5), 'bass');
     assert.equal(zoneAt(1.2, -0.3), 'trumpets', 'a hand just outside the picture still counts');
   });
 

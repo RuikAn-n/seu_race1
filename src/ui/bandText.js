@@ -14,7 +14,6 @@ export const POSE_LABELS = {
 
 export const zoneName = (zone) => {
   if (!zone) return '';
-  if (zone.startsWith('form:')) return `曲式 · ${zone.slice(5)} 段`;
   return SECTION_BY_ID.get(zone)?.name ?? zone;
 };
 

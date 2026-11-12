@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Camera, CameraOff, Hand } from 'lucide-react';
 import { STAGE_ZONES } from '../config/stage.js';
 import { MAX_LEVEL } from '../config/bigBand.js';
-import { SCENES } from '../score/form.js';
+import { PRESET_BY_ENGINE } from '../rules/presets.js';
 import { SECTION_BY_ID } from './bandText.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
@@ -19,16 +19,20 @@ const selectPendingLevels = (state) => state.pendingLevels;
 const selectPins = (state) => state.pins;
 const selectLeftZone = (state) => state.leftZone;
 const selectLeftPose = (state) => state.leftPose;
-const selectScene = (state) => state.scene;
-const selectPendingScene = (state) => state.pendingScene;
+const selectArmingRule = (state) => state.armingRule;
+const selectArmingProgress = (state) => state.armingProgress;
+const selectRecording = (state) => state.recording;
+const selectTooClose = (state) => state.tooClose;
+
+const BAND_RULES = new Map(PRESET_BY_ENGINE.midi.rules.map((rule) => [rule.id, rule]));
 
 /** The whole vocabulary, in the order a conductor reaches for it. */
 const LEGEND = [
   ['右手', '按拍型打拍', '速度跟拍点，拍幅定力度'],
   ['左手 张开', '抬高 / 放低', '全体更激昂 / 更安静'],
-  ['左手 一二三指', '对着某一组', '该组奏第 1 / 2 / 3 乐段'],
-  ['左手 握拳', '对着某一组', '该组下一拍收住'],
-  ['左手 伸指', '最左侧曲式栏', '转入 A 段 / B 段'],
+  ['左手 一二三指', '停在某一组上', '该组奏第 1 / 2 / 3 乐段'],
+  ['左手 握拳', '停在某一组上', '该组下一拍收住'],
+  ['双手 同一手形', '都停住不动', '张开：全体合奏 · 一指 / 二指：A / B 段 · 握拳：全体收束'],
 ];
 
 const zoneStyle = ([left, top, right, bottom]) => ({
@@ -46,31 +50,16 @@ function StagePlan() {
   const pins = useSessionState(selectPins);
   const leftZone = useSessionState(selectLeftZone);
   const leftPose = useSessionState(selectLeftPose);
-  const scene = useSessionState(selectScene);
-  const pendingScene = useSessionState(selectPendingScene);
+  const armingRule = useSessionState(selectArmingRule);
+  const armingProgress = useSessionState(selectArmingProgress);
   const cueing = leftPose && leftPose !== 'open' && leftPose !== 'unknown';
+  const arming = BAND_RULES.get(armingRule)?.ui;
 
   return (
     <div className="stage-plan" aria-label="乐队摆位">
       {STAGE_ZONES.map((zone) => {
         const aimed = leftZone === zone.id;
         const className = `zone zone-${zone.kind} ${aimed ? 'is-aimed' : ''} ${aimed && cueing ? 'is-cued' : ''}`;
-        if (zone.kind === 'scene') {
-          const info = SCENES.find(({ id }) => id === zone.scene);
-          return (
-            <button
-              key={zone.id}
-              type="button"
-              className={`${className} ${scene === zone.scene ? 'is-current' : ''} ${pendingScene === zone.scene ? 'is-pending' : ''}`}
-              style={zoneStyle(zone.rect)}
-              onClick={() => session.setScene(zone.scene)}
-              title={`转入 ${zone.scene} 段（${info.name}）`}
-            >
-              <strong>{zone.scene}</strong>
-              <span>{info.name}</span>
-            </button>
-          );
-        }
         const section = SECTION_BY_ID.get(zone.id);
         const level = levels[zone.id];
         const pending = pendingLevels[zone.id];
@@ -92,9 +81,16 @@ function StagePlan() {
                 <b key={index} className={`${index < level ? 'is-on' : ''} ${pending != null && index < pending ? 'is-next' : ''}`} />
               ))}
             </span>
+            {arming?.zone === zone.id && <span className="zone-arming" style={{ '--progress': armingProgress }} />}
           </button>
         );
       })}
+      {arming && (
+        <div className={`arming-banner ${arming.zone ? '' : 'is-ensemble'}`} role="status">
+          <span>{arming.text}</span>
+          <i style={{ '--progress': armingProgress }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -111,6 +107,18 @@ export function CameraPanel() {
   const inferenceMs = useSessionState(selectInferenceMs);
   const beatBpm = useSessionState(selectBeatBpm);
   const band = useSessionState(selectEngine) === 'midi';
+  const recording = useSessionState(selectRecording);
+  const tooClose = useSessionState(selectTooClose);
+
+  /** Saves what the tracker saw as a JSON file, to tune recognition against real conducting. */
+  const toggleRecording = () => {
+    const frames = session.toggleRecording();
+    if (!frames) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(frames)], { type: 'application/json' }));
+    const link = Object.assign(document.createElement('a'), { href: url, download: `conducting-${Date.now()}.json` });
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const toggleCamera = () =>
     cameraState === 'ready'
@@ -169,9 +177,16 @@ export function CameraPanel() {
           {cameraState === 'ready' ? <CameraOff size={16} /> : <Camera size={16} />}
           {cameraState === 'loading' ? '正在连接…' : cameraState === 'ready' ? '关闭摄像头' : '启动摄像头'}
         </button>
-        <div className="camera-note">
-          {band
-            ? '左手伸到哪一组上方，手势就给哪一组；没有摄像头时也可以直接点按各组。'
+        {cameraState === 'ready' && (
+          <button className={`ghost-button ${recording ? 'is-active' : ''}`} type="button" onClick={toggleRecording} title="把识别到的手部轨迹存成文件，用来按你的真实动作调校识别">
+            {recording ? '停止并保存' : '录制手势数据'}
+          </button>
+        )}
+        <div className={`camera-note ${band && tooClose ? 'is-warning' : ''}`}>
+          {band && tooClose
+            ? '手离摄像头太近了：打拍时手会冲出画面、被拍糊。请后退到上半身都在画面里。'
+            : band
+            ? '手势要停住约半秒才生效，进度条走满即发出；移动中的手不会触发。没有摄像头时可以直接点按各组。'
             : '金色是右手（速度），青色是左手（音量与提示）。'}
         </div>
       </div>

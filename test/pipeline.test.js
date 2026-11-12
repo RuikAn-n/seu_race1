@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { PARAMS } from '../src/config/project.js';
 import { createFeatureExtractor } from '../src/features/handFeatures.js';
+import { createSideStabiliser } from '../src/features/handSides.js';
 import { clamp } from '../src/lib/math.js';
 import { createRuleEngine, validateRules } from '../src/rules/ruleEngine.js';
 import { BAND_PRESET, CUE_PRESET, DEFAULT_PRESET } from '../src/rules/presets.js';
@@ -13,15 +14,17 @@ const createPipeline = (rules) => {
   const features = createFeatureExtractor();
   const engine = createRuleEngine(validateRules(rules, { params: PARAMS }));
   const params = Object.fromEntries(Object.entries(PARAMS).map(([name, spec]) => [name, spec.initial]));
+  let latest = null;
   const step = (input) => {
     const frame = features.update(input);
     const result = engine.evaluate(frame, params);
     Object.entries(result.params).forEach(([name, value]) => {
       params[name] = clamp(value, PARAMS[name].min, PARAMS[name].max);
     });
-    return { frame, params: { ...params }, intents: result.intents };
+    latest = { frame, params: { ...params }, intents: result.intents, arming: result.arming };
+    return latest;
   };
-  return { step };
+  return { step, last: () => latest };
 };
 
 /** Random walk of both hands appearing, disappearing and moving. */
@@ -197,25 +200,53 @@ describe('BAND_PRESET', () => {
     assert.equal(last.params.energy, before);
   });
 
-  it('fingers shown over a section call for that passage on the next bar', () => {
-    const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.7, 0.15, 'two'));
+  it('fingers held still over a section call for that passage on the next bar', () => {
+    const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.7, 0.15, 'two'), 26);
     assert.equal(intents.length, 1);
     assert.equal(intents[0].quantize, 'bar');
     assert.deepEqual(intents[0].actions, [{ type: 'setLevel', track: 'trumpets', level: 2 }]);
   });
 
-  it('a fist over a section cuts it on the next beat', () => {
-    const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.2, 0.85, 'fist'));
+  it('a fist held over a section cuts it on the next beat', () => {
+    const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.2, 0.85, 'fist'), 20);
     assert.equal(intents.length, 1);
     assert.equal(intents[0].quantize, 'beat');
     assert.deepEqual(intents[0].actions, [{ type: 'setLevel', track: 'piano', level: 0 }]);
   });
 
-  it('the same gesture carried to another section is a new cue', () => {
+  it('a cue needs the hand to stay: a short stop does nothing, and progress is reported meanwhile', () => {
     const pipeline = createPipeline(BAND_PRESET.rules);
-    const first = hold(pipeline, leftAt(0.7, 0.85, 'three'));
-    const second = hold(pipeline, leftAt(0.7, 0.5, 'three'), 14, 1500);
-    assert.deepEqual([...first, ...second].map(({ actions }) => actions[0].track), ['saxes', 'trombones']);
+    assert.equal(hold(pipeline, leftAt(0.7, 0.15, 'two'), 12).length, 0);
+    assert.equal(pipeline.last().arming.ruleId, 'cue-trumpets-2');
+    assert.ok(pipeline.last().arming.progress > 0.3 && pipeline.last().arming.progress < 1);
+  });
+
+  it('a shaped hand travelling across the stage cues nobody on the way', () => {
+    const pipeline = createPipeline(BAND_PRESET.rules);
+    const intents = [...hold(pipeline, leftAt(0.7, 0.85, 'three'), 26)];
+    // Saxes (front) to trumpets (back), through the trombones, in 1.3 s: slow, but moving.
+    for (let i = 0; i < 40; i += 1) {
+      intents.push(...pipeline.step({ timestamp: 1000 + (26 + i) * 33, hands: [leftAt(0.7, 0.85 - i * 0.0175, 'three')] }).intents);
+    }
+    intents.push(...hold(pipeline, leftAt(0.7, 0.15, 'three'), 26, 1000 + 66 * 33));
+    assert.deepEqual(intents.map(({ actions }) => actions[0].track), ['saxes', 'trumpets']);
+  });
+
+  it('the beating right hand never cues, whatever shape it makes and whatever the tracker calls it', () => {
+    const pipeline = createPipeline(BAND_PRESET.rules);
+    const sides = createSideStabiliser();
+    const { frames } = patternFrames({ bpm: 100, bars: 6 });
+    const fisted = frames.map((frame, index) => ({
+      ...frame,
+      hands: frame.hands.map((hand) => ({
+        // A fist while beating, labelled "left" every third frame.
+        side: index % 3 === 0 ? 'left' : 'right',
+        landmarks: makeHand({ x: hand.landmarks[0].x, y: hand.landmarks[0].y, pose: 'fist' }),
+      })),
+    }));
+    const intents = fisted.flatMap((frame) => pipeline.step(sides.update(frame)).intents);
+    assert.deepEqual(intents, []);
+    assert.ok(Math.abs(pipeline.last().frame.features.pulseBpm - 100) < 5, 'and the beat is still followed');
   });
 
   it('a pose flickering past on the way to another does not fire', () => {
@@ -227,10 +258,43 @@ describe('BAND_PRESET', () => {
     assert.equal(intents.length, 0);
   });
 
-  it('fingers over the form strip change chorus at the next phrase', () => {
-    const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.04, 0.2, 'point'));
-    assert.equal(intents.length, 1);
-    assert.equal(intents[0].quantize, 'phrase');
-    assert.deepEqual(intents[0].actions, [{ type: 'setScene', scene: 'B' }]);
+  describe('both hands', () => {
+    const rightAt = (x, y, pose) => ({ side: 'right', landmarks: makeHand({ x: 1 - x, y: y + 0.04, pose }) });
+    const holdBoth = (pose, frames = 24) => {
+      const pipeline = createPipeline(BAND_PRESET.rules);
+      const intents = [];
+      for (let i = 0; i < frames; i += 1) {
+        intents.push(...pipeline.step({ timestamp: 1000 + i * 33, hands: [leftAt(0.3, 0.5, pose), rightAt(0.7, 0.5, pose)] }).intents);
+      }
+      return intents;
+    };
+
+    it('two fingers on both hands change to chorus B at the next phrase, and cue no section', () => {
+      const intents = holdBoth('two');
+      assert.equal(intents.length, 1);
+      assert.equal(intents[0].quantize, 'phrase');
+      assert.deepEqual(intents[0].actions, [{ type: 'setScene', scene: 'B' }]);
+    });
+
+    it('one finger on both hands goes back to chorus A', () => {
+      assert.deepEqual(holdBoth('point').map(({ actions }) => actions[0]), [{ type: 'setScene', scene: 'A' }]);
+    });
+
+    it('both hands open bring the whole band back together', () => {
+      assert.deepEqual(holdBoth('open').map(({ actions }) => actions[0]), [{ type: 'releaseAll' }]);
+    });
+
+    it('both fists are the final cut-off', () => {
+      assert.deepEqual(holdBoth('fist').map(({ actions, quantize }) => [actions[0].type, quantize]), [['stopPlayback', 'bar']]);
+    });
+
+    it('the right hand joining late still makes it a two-hand gesture, not a cue', () => {
+      const pipeline = createPipeline(BAND_PRESET.rules);
+      const intents = hold(pipeline, leftAt(0.3, 0.5, 'two'), 10);
+      for (let i = 10; i < 40; i += 1) {
+        intents.push(...pipeline.step({ timestamp: 1000 + i * 33, hands: [leftAt(0.3, 0.5, 'two'), rightAt(0.7, 0.5, 'two')] }).intents);
+      }
+      assert.deepEqual(intents.map(({ actions }) => actions[0].type), ['setScene']);
+    });
   });
 });

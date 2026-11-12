@@ -2,6 +2,7 @@ import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from '../config/project.js';
 import { BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
+import { createSideStabiliser } from '../features/handSides.js';
 import { HandTracker } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
@@ -47,8 +48,14 @@ const initialState = () => ({
   pulseCount: 0,
   beatSize: null,
   leftZone: null,
+  // The cue being held but not yet given: rule id and how far along (0..1, in tenths).
+  armingRule: '',
+  armingProgress: 0,
   standby: false,
   countIn: 0,
+  recording: false,
+  // The beating hand fills so much of the picture that its strokes leave the frame.
+  tooClose: false,
   tracks: TRACKS,
   midiSupported: MidiRenderer.supported,
   midiPorts: [],
@@ -143,6 +150,7 @@ export class ConductorSession {
       [engine, createRuleEngine(validateRules(preset.rules, { params: PARAMS, tracks }))]));
     this.applyBand();
     this.features = createFeatureExtractor();
+    this.sides = createSideStabiliser();
     this.tracker = new HandTracker(HAND_TRACKING);
 
     this.stream = null;
@@ -375,7 +383,7 @@ export class ConductorSession {
     const beats = (this.transport.absolute - Math.max(0, now - ictusAt) * this.transport.tempo) / SPB;
     const ahead = beats - Math.round(beats);
     if (Math.abs(ahead) < 0.4) {
-      this.setParam('tempo', this.params.tempo * (1 - clamp(ahead * CONDUCTING.phaseGain, -0.2, 0.2)));
+      this.setParam('tempo', this.params.tempo * (1 - clamp(ahead * CONDUCTING.phaseGain, -0.1, 0.1)));
     }
   }
 
@@ -557,6 +565,14 @@ export class ConductorSession {
           this.band.scene = action.scene;
           this.applyBand(when);
           break;
+        case 'releaseAll':
+          this.band.pins = {};
+          this.applyBand(when);
+          break;
+        case 'stopPlayback':
+          // Let the bar finish sounding, then put the band down.
+          if (this.transport.running) setTimeout(() => this.stopPlayback(true), Math.max(0, (when - this.renderer.now) * 1000));
+          break;
         default:
           console.warn('[ConductorSession] unknown action', action);
       }
@@ -601,7 +617,9 @@ export class ConductorSession {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        // A high frame rate matters more than detail: it shortens the exposure, so a
+        // moving hand is less of a smear, and gives the tracker more frames to work with.
+        video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 } },
         audio: false,
       });
       this.stream = stream;
@@ -646,11 +664,14 @@ export class ConductorSession {
       activeRules: '',
       leftPose: '',
       leftZone: null,
+      armingRule: '',
+      armingProgress: 0,
       conductedBeat: null,
       beatSize: null,
       standby: false,
     });
     this.trail = [];
+    this.sides.reset();
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     this.setParam('tempo', 1, { force: true });
   }
@@ -661,10 +682,13 @@ export class ConductorSession {
     if (this.video) this.video.srcObject = null;
   }
 
-  handleHandFrame(result) {
-    const frame = this.features.update(result);
+  handleHandFrame(raw) {
+    // The band is conducted with two hands doing different jobs, so which hand
+    // is which must not flicker; the audio loops keep the tracker's own labels.
+    const result = this.isBand ? this.sides.update(raw) : raw;
+    const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
     this.drawOverlay(result.hands, frame);
-    const { params, intents, active } = this.ruleEngine.evaluate(frame, this.params);
+    const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
     intents.forEach((intent) => this.scheduler.enqueue(intent));
     if (intents.length) this.syncPendingRules();
@@ -680,6 +704,14 @@ export class ConductorSession {
     }
     update.gestureLabel = gestureLabelFor(left, right, state.engine);
     update.leftZone = left ? frame.hands.left.zone : null;
+    if (right && this.isBand) {
+      const [wrist, , , , , , , , , knuckle] = frame.hands.right.landmarks;
+      const length = Math.hypot(wrist.x - knuckle.x, wrist.y - knuckle.y);
+      // Hysteresis, so the hint does not blink at the threshold.
+      update.tooClose = length > (state.tooClose ? 0.13 : 0.16);
+    }
+    update.armingRule = arming?.ruleId ?? '';
+    update.armingProgress = arming ? Math.round(arming.progress * 10) / 10 : 0;
     update.leftPose = left ? frame.hands.left.pose : '';
     // Triggers are one-frame impulses; only continuous rules are shown as active.
     update.activeRules = active.filter((id) => !intents.some((intent) => intent.ruleId === id)).join(',');
@@ -792,6 +824,20 @@ export class ConductorSession {
       pendingIntents: this.scheduler.pendingCount(),
       trackerBackend: this.tracker.backend,
     };
+  }
+
+  /**
+   * Record what the camera sees of the hands, for tuning the recognisers
+   * against real conducting. Second call stops and returns the frames.
+   */
+  toggleRecording() {
+    if (!this.state.recording) {
+      this.tracker.startRecording();
+      this.store.setState({ recording: true });
+      return null;
+    }
+    this.store.setState({ recording: false });
+    return this.tracker.stopRecording();
   }
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */

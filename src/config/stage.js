@@ -8,20 +8,16 @@
  * towards the players it is meant for.
  *
  * Rectangles are [left, top, right, bottom] in the mirrored picture the
- * conductor sees on screen (x = 0 is their left), each from 0 to 1. The narrow
- * strip at the far left is the form: it selects which chorus plays next.
+ * conductor sees on screen (x = 0 is their left), each from 0 to 1.
  */
-const FORM = 0.1;
-const RHYTHM = 0.36;
+const RHYTHM = 0.38;
 const BACK = 0.36;
 const MIDDLE = 0.66;
 
 export const STAGE_ZONES = [
-  { id: 'form:B', kind: 'scene', scene: 'B', rect: [0, 0, FORM, 0.5] },
-  { id: 'form:A', kind: 'scene', scene: 'A', rect: [0, 0.5, FORM, 1] },
-  { id: 'drums', kind: 'section', rect: [FORM, 0, RHYTHM, BACK] },
-  { id: 'bass', kind: 'section', rect: [FORM, BACK, RHYTHM, MIDDLE] },
-  { id: 'piano', kind: 'section', rect: [FORM, MIDDLE, RHYTHM, 1] },
+  { id: 'drums', kind: 'section', rect: [0, 0, RHYTHM, BACK] },
+  { id: 'bass', kind: 'section', rect: [0, BACK, RHYTHM, MIDDLE] },
+  { id: 'piano', kind: 'section', rect: [0, MIDDLE, RHYTHM, 1] },
   { id: 'trumpets', kind: 'section', rect: [RHYTHM, 0, 1, BACK] },
   { id: 'trombones', kind: 'section', rect: [RHYTHM, BACK, 1, MIDDLE] },
   { id: 'saxes', kind: 'section', rect: [RHYTHM, MIDDLE, 1, 1] },

@@ -35,7 +35,8 @@ import { clamp, lerp } from '../lib/math.js';
  *     priority: 10,
  *     quantize: 'bar',                 // 'now' | 'beat' | 'bar' | 'phrase' — applied by the scheduler
  *     actions: [{ type: 'enableTrack', track: 'piano' }],
- *       // also { type: 'setLevel', track, level } and { type: 'setScene', scene } (big band)
+ *       // big band: { type: 'setLevel', track, level }, { type: 'setScene', scene },
+ *       //           { type: 'releaseAll' }, { type: 'stopPlayback' }
  *   }
  *
  * ── conditions ─────────────────────────────────────────────────────────────
@@ -50,7 +51,7 @@ import { clamp, lerp } from '../lib/math.js';
  *   { all: [...] } / { any: [...] } / { not: {...} }
  */
 
-export const ACTION_TYPES = ['enableTrack', 'disableTrack', 'toggleTrack', 'setParam', 'setLevel', 'setScene'];
+export const ACTION_TYPES = ['enableTrack', 'disableTrack', 'toggleTrack', 'setParam', 'setLevel', 'setScene', 'releaseAll', 'stopPlayback'];
 export const QUANTIZE_UNITS = ['now', 'beat', 'bar', 'phrase'];
 const HANDS = ['left', 'right'];
 const COMPARATORS = ['gt', 'gte', 'lt', 'lte'];
@@ -98,7 +99,7 @@ const validateCondition = (rule, condition, context) => {
 };
 
 export const DEFAULT_VOCABULARY = {
-  features: ['rightMotion', 'leftHeight', 'leftHeightSmoothed', 'beatBpm', 'pulseBpm', 'beatInBar', 'beatSize'],
+  features: ['rightMotion', 'leftHeight', 'leftHeightSmoothed', 'beatBpm', 'pulseBpm', 'beatInBar', 'beatSize', 'leftSpeed', 'rightSpeed'],
   events: ['ictus', 'pulse'],
   poses: ['open', 'fist', 'point', 'two', 'three'],
   zones: STAGE_ZONES.map((zone) => zone.id),
@@ -193,7 +194,9 @@ const byPriority = (a, b) => (b.priority ?? 0) - (a.priority ?? 0);
 
 /**
  * @param {object[]} rules validated rules
- * @returns {{ evaluate(frame, params): { params, intents, active }, reset() }}
+ * @returns {{ evaluate(frame, params): { params, intents, active, arming }, reset() }}
+ *   `arming` is the trigger closest to firing, { ruleId, progress 0..1 }, or null:
+ *   what the conductor is in the middle of asking for.
  */
 export const createRuleEngine = (rules) => {
   const continuousByTarget = new Map();
@@ -247,6 +250,7 @@ export const createRuleEngine = (rules) => {
 
     const firedGroups = new Set();
     const intents = [];
+    let arming = null;
 
     triggers.forEach((rule) => {
       const state = triggerState.get(rule.id);
@@ -263,7 +267,11 @@ export const createRuleEngine = (rules) => {
       state.lastTrue = time;
       if (state.since == null) state.since = time;
       if (state.latched) return;
-      if (time - state.since < (rule.holdMs ?? 0)) return;
+      if (time - state.since < (rule.holdMs ?? 0)) {
+        const progress = (time - state.since) / rule.holdMs;
+        if (!arming || progress > arming.progress) arming = { ruleId: rule.id, progress };
+        return;
+      }
       if (time - state.lastFired < (rule.cooldownMs ?? 0)) return;
 
       // Fire or be suppressed by a higher-priority rule of the same group; in
@@ -277,7 +285,7 @@ export const createRuleEngine = (rules) => {
       intents.push({ ruleId: rule.id, actions: rule.actions, quantize: rule.quantize ?? 'now', time });
     });
 
-    return { params: nextParams, intents, active };
+    return { params: nextParams, intents, active, arming };
   };
 
   return { evaluate, reset };

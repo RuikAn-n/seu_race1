@@ -20,8 +20,8 @@ const noteChannels = (page) => page.evaluate(() => [
  * given in the mirrored picture the conductor sees; landmarks are synthetic
  * (wrist, knuckles, and fingers that are either out or curled).
  */
-const conduct = (page, { seconds, bpm = null, left = null }) =>
-  page.evaluate(async ({ seconds, bpm, left }) => {
+const conduct = (page, { seconds, bpm = null, left = null, right = null }) =>
+  page.evaluate(async ({ seconds, bpm, left, right }) => {
     const hand = (x, y, fingers) => {
       const points = Array.from({ length: 21 }, () => ({ x: 1 - x, y: y + 0.04, z: 0 }));
       [[5, -0.03], [9, -0.01], [13, 0.01], [17, 0.03]].forEach(([mcp, dx], finger) => {
@@ -50,10 +50,11 @@ const conduct = (page, { seconds, bpm = null, left = null }) =>
         hands.push({ side: 'right', landmarks: hand(from[0] + (to[0] - from[0]) * eased, from[1] + (to[1] - from[1]) * eased - to[2] * Math.sin(Math.PI * s) ** 1.2, 4) });
       }
       if (left) hands.push({ side: 'left', landmarks: hand(left.x, left.y, left.fingers) });
+      if (right) hands.push({ side: 'right', landmarks: hand(right.x, right.y, right.fingers) });
       session.handleHandFrame({ timestamp: performance.now(), hands, inferenceMs: 1 });
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-  }, { seconds, bpm, left });
+  }, { seconds, bpm, left, right });
 
 const bandState = (page) => page.evaluate(() => {
   const { band, transport } = window.__conductorDebug.snapshot();
@@ -135,17 +136,63 @@ test('gestures conduct the band: beat pattern, intensity and cues to a section',
   expect(Math.abs(followed.tempo * 90 - 120)).toBeLessThan(9);
   await expect(page.locator('.beat-block')).toHaveAttribute('data-conducted-beat', /[1-4]/);
 
-  // Two fingers over the trumpets: their second passage.
-  await conduct(page, { seconds: 0.6, left: { x: 0.7, y: 0.15, fingers: 2 } });
+  // Two fingers held over the trumpets: their second passage. The cue shows as it builds.
+  const cue = conduct(page, { seconds: 1.1, left: { x: 0.7, y: 0.15, fingers: 2 } });
+  await expect(page.locator('.arming-banner')).toContainText('小号组');
+  await cue;
   await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '2', { timeout: 4000 });
   // A fist over the piano: out.
-  await conduct(page, { seconds: 0.6, left: { x: 0.2, y: 0.85, fingers: 0 } });
+  await conduct(page, { seconds: 0.9, left: { x: 0.2, y: 0.85, fingers: 0 } });
   await expect(page.locator('.zone[data-zone="piano"]')).toHaveAttribute('data-level', '0', { timeout: 3000 });
+  // Three fingers shown to the saxes while the trumpets and piano stay as they were cued.
+  await conduct(page, { seconds: 1.1, left: { x: 0.7, y: 0.85, fingers: 3 } });
+  await expect(page.locator('.zone[data-zone="saxes"]')).toHaveAttribute('data-level', '3', { timeout: 4000 });
+  expect((await bandState(page)).pins).toEqual({ trumpets: 2, piano: 0, saxes: 3 });
 
-  // Open hand lifted high: everybody to the shout, cues included.
+  // With three sections cued apart, both hands showing two fingers still change the chorus...
+  const hands = (fingers) => ({ left: { x: 0.3, y: 0.5, fingers }, right: { x: 0.7, y: 0.5, fingers } });
+  await conduct(page, { seconds: 1, ...hands(2) });
+  await expect(page.locator('.lead-sheet')).toHaveAttribute('data-scene', 'B', { timeout: 12_000 });
+  expect((await bandState(page)).pins).toEqual({ trumpets: 2, piano: 0, saxes: 3 });
+  // ...and both hands open bring everyone back together.
+  await conduct(page, { seconds: 1, ...hands(4) });
+  await expect(page.locator('.zone[data-zone="piano"]')).not.toHaveAttribute('data-level', '0', { timeout: 4000 });
+  expect((await bandState(page)).pins).toEqual({});
+
+  // Open hand lifted high: everybody to the shout.
   await conduct(page, { seconds: 1.5, left: { x: 0.25, y: 0.08, fingers: 4 } });
   await expect(page.locator('.ladder')).toHaveAttribute('data-tier', '3', { timeout: 4000 });
   expect(Object.values((await bandState(page)).levels)).toEqual([3, 3, 3, 3, 3, 3]);
+
+  // Both fists: the band stops at the bar line.
+  await conduct(page, { seconds: 1, ...hands(0) });
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'false', { timeout: 4000 });
+});
+
+test('the beating right hand is never taken for a cue, even when the tracker mislabels it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  const before = await bandState(page);
+  // A fist beating time across the horn rows, called "left" by the tracker one frame in three.
+  await page.evaluate(() => {
+    const { session } = window.__conductorDebug;
+    const original = session.handleHandFrame.bind(session);
+    let n = 0;
+    session.handleHandFrame = (frame) => original({
+      ...frame,
+      hands: frame.hands.map((hand) => ({
+        ...hand,
+        side: (n += 1) % 3 === 0 ? 'left' : hand.side,
+        landmarks: hand.landmarks.map((point, index) => (index % 4 === 0 && index > 4 ? { ...point, y: hand.landmarks[0].y - 0.06 } : point)),
+      })),
+    });
+  });
+  await conduct(page, { seconds: 6, bpm: 100 });
+  const after = await bandState(page);
+  expect(after.pins).toEqual({});
+  expect(after.levels).toEqual(before.levels);
+  expect(Math.abs(after.tempo * 90 - 100)).toBeLessThan(8);
 });
 
 test('browsers without Web MIDI keep working on the stems', async ({ page }) => {

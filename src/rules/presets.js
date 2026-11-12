@@ -1,5 +1,4 @@
 import { BIG_BAND_SECTIONS } from '../config/bigBand.js';
-import { STAGE_ZONES } from '../config/stage.js';
 
 /**
  * Rule presets. `DEFAULT_PRESET` reproduces the original hard-coded mapping
@@ -113,57 +112,90 @@ export const CUE_PRESET = {
  * swells the dynamics at once and moves the band through its tiers (who plays
  * which passage, config/bigBand.js) on the next bar line.
  *
- * Left hand, shaped, over a section on the stage plan: a cue to that section.
- * One, two or three fingers call for its first, second or third passage on
- * the next bar; a fist cuts it off on the next beat. Over the form strip,
- * fingers choose the chorus, which changes at the next four-bar phrase.
+ * Left hand, shaped, held still over a section on the stage plan: a cue to
+ * that section. One, two or three fingers call for its first, second or third
+ * passage on the next bar; a fist cuts it off on the next beat.
+ *
+ * Both hands, held still in the same shape: a word to everyone.
+ *   open     the band plays as one again (sections cued apart come back)
+ *   one / two fingers   chorus A / chorus B, at the next four-bar phrase
+ *   fists    final cut-off at the end of the bar
+ *
+ * A cue is a deliberate act, so every one of them needs the hand to stop and
+ * stay (STILL, holdMs). A hand in motion, such as the right hand beating or
+ * the left hand travelling across the stage to another section, never cues,
+ * whatever shape it happens to pass through.
  */
+/** Palm speed (picture widths per second) under which a hand counts as held still. */
+export const STILL = 0.22;
 const COUNT_POSES = ['point', 'two', 'three'];
 const COUNT_WORDS = ['一', '二', '三'];
+const SHAPED = ['fist', ...COUNT_POSES];
+
+const leftStill = { feature: 'leftSpeed', lt: STILL };
+const rightStill = { feature: 'rightSpeed', lt: STILL };
+/** The right hand has stopped beating and is making a shape: this is a two-hand gesture, not a cue. */
+const rightJoining = { all: [{ hand: 'right', pose: SHAPED }, rightStill] };
+
+const cue = (section, pose) => ({
+  all: [{ hand: 'left', pose, zone: section.id }, leftStill, { not: rightJoining }],
+});
 
 const cueRules = BIG_BAND_SECTIONS.flatMap((section) => [
   {
     id: `cut-${section.id}`,
     type: 'trigger',
-    when: { hand: 'left', pose: 'fist', zone: section.id },
-    holdMs: 200,
-    graceMs: 180,
+    when: cue(section, 'fist'),
+    holdMs: 450,
+    graceMs: 120,
     cooldownMs: 500,
-    group: 'left-cues',
+    group: 'cues',
     quantize: 'beat',
     actions: [{ type: 'setLevel', track: section.id, level: 0 }],
-    ui: { text: `握拳：${section.name}收住` },
+    ui: { text: `握拳：${section.name}收住`, zone: section.id },
   },
   ...COUNT_POSES.map((pose, index) => ({
     id: `cue-${section.id}-${index + 1}`,
     type: 'trigger',
-    when: { hand: 'left', pose, zone: section.id },
-    holdMs: 260,
-    graceMs: 180,
+    when: cue(section, pose),
+    holdMs: 600,
+    graceMs: 120,
     cooldownMs: 500,
-    group: 'left-cues',
+    group: 'cues',
     quantize: 'bar',
     actions: [{ type: 'setLevel', track: section.id, level: index + 1 }],
-    ui: { text: `${COUNT_WORDS[index]}指：${section.name}奏「${section.passages[index].name}」` },
+    ui: { text: `${COUNT_WORDS[index]}指：${section.name}奏「${section.passages[index].name}」`, zone: section.id },
   })),
 ]);
 
-const sceneRules = STAGE_ZONES.filter((zone) => zone.kind === 'scene').map((zone) => ({
-  id: `scene-${zone.scene}`,
+const both = (pose) => ({
+  all: [{ hand: 'left', pose }, { hand: 'right', pose }, leftStill, rightStill],
+});
+
+const ensemble = (id, pose, quantize, action, text) => ({
+  id,
   type: 'trigger',
-  when: { hand: 'left', pose: COUNT_POSES, zone: zone.id },
-  holdMs: 300,
-  graceMs: 180,
-  cooldownMs: 800,
-  group: 'left-cues',
-  quantize: 'phrase',
-  actions: [{ type: 'setScene', scene: zone.scene }],
-  ui: { text: `转入 ${zone.scene} 段` },
-}));
+  when: both(pose),
+  holdMs: 500,
+  graceMs: 120,
+  cooldownMs: 1000,
+  group: 'cues',
+  priority: 20,
+  quantize,
+  actions: [action],
+  ui: { text },
+});
+
+const ensembleRules = [
+  ensemble('all-together', 'open', 'bar', { type: 'releaseAll' }, '双手张开：全体合奏'),
+  ensemble('scene-A', 'point', 'phrase', { type: 'setScene', scene: 'A' }, '双手一指：转入 A 段'),
+  ensemble('scene-B', 'two', 'phrase', { type: 'setScene', scene: 'B' }, '双手二指：转入 B 段'),
+  ensemble('cut-off', 'fist', 'bar', { type: 'stopPlayback' }, '双手握拳：全体收束'),
+];
 
 export const BAND_PRESET = {
   id: 'band',
-  label: '右手拍型定速 · 左手高度定强度 · 对着乐器组做手势给提示',
+  label: '右手拍型定速 · 左手高度定强度 · 左手停在某组上给提示 · 双手同形指挥全体',
   rules: [
     {
       id: 'beat-pattern-tempo',
@@ -205,8 +237,8 @@ export const BAND_PRESET = {
       smoothing: 0.04,
       ui: { text: '右手拍幅：力度大小' },
     },
+    ...ensembleRules,
     ...cueRules,
-    ...sceneRules,
   ],
 };
 

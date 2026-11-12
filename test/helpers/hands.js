@@ -136,3 +136,43 @@ export const patternFrames = ({
   }
   return { frames, ictusTimes };
 };
+
+/**
+ * What a real camera does to a clean recording: frames arrive unevenly, a
+ * fast hand goes missing for a few frames, and the tracker calls the right
+ * hand "left" now and then.
+ */
+export const roughen = (frames, { drop = 0.06, vanish = 0.04, mislabel = 0.08, seed = 5 } = {}) => {
+  const random = rng(seed);
+  let hidden = 0;
+  return frames
+    .filter(() => random() >= drop)
+    .map((frame) => {
+      if (hidden === 0 && random() < vanish) hidden = 1 + Math.floor(random() * 3);
+      const hide = hidden > 0;
+      if (hide) hidden -= 1;
+      const hands = frame.hands
+        .filter((hand) => !(hide && hand.side === 'right'))
+        .map((hand) => (hand.side === 'right' && random() < mislabel ? { ...hand, side: 'left' } : hand));
+      return { ...frame, hands };
+    });
+};
+
+/**
+ * A stretch of real conducting, recorded from a laptop camera at 15 frames a
+ * second with the hand close to the lens: the right hand beats along with the
+ * band at 90 BPM and is lost in most downstrokes. Only wrist and middle
+ * knuckle were kept; the rest of each hand is rebuilt around them.
+ * `speed` replays it faster or slower.
+ */
+export const realBeating = (rows, { speed = 1, repeat = 1 } = {}) => {
+  const length = rows.at(-1).t + 67;
+  return Array.from({ length: repeat }, (_, pass) => rows.map(({ t, hands }) => ({
+    timestamp: 1000 + (pass * length + t) / speed,
+    hands: hands.map(([side, wx, wy, kx, ky]) => {
+      const landmarks = makeHand({ x: wx, y: wy, scale: Math.hypot(kx - wx, ky - wy) / 0.08 });
+      landmarks[9] = { x: kx, y: ky, z: 0 };
+      return { side: side === 'L' ? 'left' : 'right', landmarks };
+    }),
+  }))).flat();
+};

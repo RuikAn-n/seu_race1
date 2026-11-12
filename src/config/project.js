@@ -72,7 +72,7 @@ export const CONDUCTING = {
    */
   gestureLatencyMs: 70,
   /** Share of the timing error between band and baton corrected at each beat. */
-  phaseGain: 0.8,
+  phaseGain: 0.4,
   /** Beats of preparation before the band enters on a conducted count-in. */
   countInBeats: 4,
 };
@@ -81,9 +81,18 @@ export const HAND_TRACKING = {
   wasmPath: '/wasm',
   modelPath: '/models/hand_landmarker.task',
   numHands: 2,
+  /**
+   * On the CPU one frame takes about 60 ms, which is 15 frames a second: too
+   * few to see a beating hand turn. The GPU is several times faster. If it
+   * cannot be used the tracker falls back to the CPU by itself; set 'CPU' here
+   * to force that.
+   */
+  delegate: 'GPU',
   minHandDetectionConfidence: 0.5,
-  minHandPresenceConfidence: 0.5,
-  minTrackingConfidence: 0.5,
+  // A hand in a fast stroke is a blur. Keep following it on weaker evidence
+  // rather than dropping it and finding it again a third of a second later.
+  minHandPresenceConfidence: 0.3,
+  minTrackingConfidence: 0.3,
   /**
    * MediaPipe labels handedness assuming a mirrored (selfie) input image,
    * while getUserMedia frames are not mirrored. Verified on real hardware
