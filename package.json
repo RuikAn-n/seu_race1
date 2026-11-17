@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test:e2e": "playwright test",
     "test": "node --test \"test/**/*.test.js\"",
-    "export:midi": "node scripts/export-bigband-midi.js"
+    "export:midi": "node scripts/export-bigband-midi.js",
+    "export:recording": "node scripts/export-recording-midi.js",
+    "prepare:band": "node scripts/prepare-band-stems.js"
   },
   "keywords": [],
   "author": "",
