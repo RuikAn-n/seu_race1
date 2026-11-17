@@ -8,6 +8,8 @@ import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
 import { MidiRenderer } from '../renderers/MidiRenderer.js';
 import { StemRenderer } from '../renderers/StemRenderer.js';
+import { RecordedBandRenderer } from '../renderers/RecordedBandRenderer.js';
+import { isBandEngine } from '../lib/engines.js';
 import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
 import { Scheduler } from '../scheduler/Scheduler.js';
@@ -23,6 +25,7 @@ const TRAIL_LENGTH = 26;
 const SWING = 0.62;
 const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
+const RECORDED_MISSING = '还没有大乐队录音：请按 docs/recorded-band.md 在 Logic 里导出分轨';
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
@@ -89,14 +92,15 @@ const initialState = () => ({
 
 const gestureLabelFor = (left, right, engine) => {
   if (right && left) return '双手 · 指挥中';
-  if (right) return engine === 'midi' ? '右手 · 打拍' : '右手 · 速度';
-  if (left) return engine === 'midi' ? '左手 · 提示' : '左手 · 音量';
+  if (right) return isBandEngine(engine) ? '右手 · 打拍' : '右手 · 速度';
+  if (left) return isBandEngine(engine) ? '左手 · 提示' : '左手 · 音量';
   return '等待手势';
 };
 
 const LOOP_BY_ENGINE = {
   stems: LOOP_SECONDS,
   midi: CHORUS_BEATS * SPB,
+  recorded: CHORUS_BEATS * SPB,
 };
 
 /**
@@ -134,6 +138,11 @@ export class ConductorSession {
         transport: this.transport,
         secondsPerBeat: SPB,
         loopSeconds: LOOP_BY_ENGINE.midi,
+      }),
+      recorded: new RecordedBandRenderer({
+        sections: BIG_BAND_SECTIONS,
+        transport: this.transport,
+        loopSeconds: LOOP_BY_ENGINE.recorded,
       }),
     };
     this.renderer.setVolume(this.params.volume);
@@ -177,7 +186,7 @@ export class ConductorSession {
   }
 
   get isBand() {
-    return this.state.engine === 'midi';
+    return isBandEngine(this.state.engine);
   }
 
   get trackIds() {
@@ -207,9 +216,14 @@ export class ConductorSession {
       }
     }
 
+    if (engine === 'recorded' && !(await this.engines.recorded.available())) {
+      this.store.setState({ audioNotice: RECORDED_MISSING });
+      return;
+    }
+
     if (this.state.isPlaying) this.stopPlayback(false);
     this.ruleEngine.reset();
-    const tracks = engine === 'midi' ? BIG_BAND_SECTIONS : TRACKS;
+    const tracks = isBandEngine(engine) ? BIG_BAND_SECTIONS : TRACKS;
     this.transport.setDuration(LOOP_BY_ENGINE[engine]);
     this.store.setState({
       engine,
@@ -273,7 +287,12 @@ export class ConductorSession {
   /** Send every section the passage it should be on from context time `when`. */
   applyBand(when) {
     const levels = levelsOf(this.band);
-    SECTION_IDS.forEach((id) => this.engines.midi.setVariant(id, variantOf(this.band.scene, levels[id]), when));
+    SECTION_IDS.forEach((id) => {
+      const variant = variantOf(this.band.scene, levels[id]);
+      // Both band engines keep the arrangement, so switching between them keeps who plays what.
+      this.engines.midi.setVariant(id, variant, when);
+      this.engines.recorded.setVariant(id, variant, when);
+    });
     this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene });
   }
 
@@ -293,7 +312,7 @@ export class ConductorSession {
 
   /** The drummer hears a lift coming: a fill into the bar line and a crash on it. */
   announceArrival(arrival, tier) {
-    const midi = this.engines.midi;
+    const midi = this.renderer;
     if (!this.isBand || !this.transport.running || levelsOf(this.band).drums === 0) return;
     this.transport.advance(midi.now);
     const beatsLeft = (arrival - this.transport.absolute) / SPB;
@@ -406,7 +425,7 @@ export class ConductorSession {
   async startPlayback({ when: requested, fromTop = false } = {}) {
     if (this.state.isPlaying) return;
     if (fromTop) this.transport.stop(this.renderer.now, true);
-    this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
+    this.store.setState({ audioNotice: this.state.engine === 'recorded' ? '正在载入大乐队录音…' : this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
       await this.renderer.ready();
       const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
@@ -428,7 +447,7 @@ export class ConductorSession {
       this.transport.stop(this.renderer.now);
       this.renderer.stopAll({ immediate: true });
       this.stopPlayheadLoop();
-      this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+      this.store.setState({ audioNotice: this.state.engine === 'recorded' ? '大乐队录音加载失败，请检查 public/audio/band' : this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
     }
   }
 

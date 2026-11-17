@@ -3,6 +3,7 @@ import { Camera, CameraOff, Hand } from 'lucide-react';
 import { STAGE_ZONES } from '../config/stage.js';
 import { MAX_LEVEL } from '../config/bigBand.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
+import { isBandEngine } from '../lib/engines.js';
 import { SECTION_BY_ID } from './bandText.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
@@ -106,7 +107,7 @@ export function CameraPanel() {
   const backend = useSessionState(selectBackend);
   const inferenceMs = useSessionState(selectInferenceMs);
   const beatBpm = useSessionState(selectBeatBpm);
-  const band = useSessionState(selectEngine) === 'midi';
+  const band = isBandEngine(useSessionState(selectEngine));
   const recording = useSessionState(selectRecording);
   const tooClose = useSessionState(selectTooClose);
 

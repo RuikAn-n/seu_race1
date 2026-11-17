@@ -2,6 +2,7 @@ import { PARAMS, PROJECT } from '../config/project.js';
 import { TIERS } from '../config/bigBand.js';
 import { clamp } from '../lib/math.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
+import { isBandEngine } from '../lib/engines.js';
 import { POSE_LABELS, intentText, zoneName } from './bandText.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
@@ -175,7 +176,7 @@ export function TelemetryPanel() {
   const lastTrigger = useSessionState(selectLastTrigger);
   const pendingTier = useSessionState(selectPendingTier);
   const pendingLevels = useSessionState(selectPendingLevels);
-  const band = engine === 'midi';
+  const band = isBandEngine(engine);
   const context = { pendingTier, pendingLevels };
 
   return (

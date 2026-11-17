@@ -2,6 +2,7 @@ import { Check, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide
 import { CONDUCTING, PROJECT } from '../config/project.js';
 import { SCENES } from '../score/form.js';
 import { formatTime } from '../lib/math.js';
+import { isBandEngine } from '../lib/engines.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
 const selectTracks = (state) => state.tracks;
@@ -133,6 +134,15 @@ function EngineSwitch() {
       >
         {midiConnecting ? '正在连接…' : 'Logic 大乐队 (MIDI)'}
       </button>
+      <button
+        type="button"
+        className={`engine-option ${engine === 'recorded' ? 'is-selected' : ''}`}
+        aria-pressed={engine === 'recorded'}
+        title="在 Logic 里录好的大乐队分轨，任何电脑的浏览器都能播放"
+        onClick={() => session.setEngine('recorded')}
+      >
+        大乐队录音
+      </button>
       {engine === 'midi' && (
         <select
           className="engine-port"
@@ -150,7 +160,7 @@ function EngineSwitch() {
 
 export function MixerPanel() {
   const session = useSession();
-  const band = useSessionState(selectEngine) === 'midi';
+  const band = isBandEngine(useSessionState(selectEngine));
   const levels = useSessionState(selectLevels);
   const standby = useSessionState(selectStandby);
   const countIn = useSessionState(selectCountIn);
