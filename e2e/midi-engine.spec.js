@@ -74,10 +74,10 @@ test.beforeEach(async ({ page }) => {
 test('big band engine plays through MIDI and can switch back to the stems', async ({ page }) => {
   await page.goto('/');
 
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
   await expect(page.locator('.track-card')).toHaveCount(6);
   await expect(page.locator('.stage-plan .zone-section')).toHaveCount(6);
-  await expect(page.getByLabel('MIDI 输出端口')).toHaveValue('iac');
+  await expect(page.getByLabel('大乐队输出')).toHaveValue('iac');
 
   await page.getByRole('button', { name: '开始循环播放' }).click();
   await expect(page.locator('.mixer-panel')).toHaveAttribute('data-active-track-count', '6');
@@ -101,7 +101,7 @@ test('big band engine plays through MIDI and can switch back to the stems', asyn
 
 test('passages are chosen per section and change on the bar line', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
   await page.getByRole('button', { name: '开始循环播放' }).click();
   await page.waitForTimeout(300);
 
@@ -127,7 +127,7 @@ test('passages are chosen per section and change on the bar line', async ({ page
 
 test('gestures conduct the band: beat pattern, intensity and cues to a section', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
   await page.getByRole('button', { name: '开始循环播放' }).click();
 
   // Right hand beats 4/4 at 120: the band leaves its 90 and follows.
@@ -171,7 +171,7 @@ test('gestures conduct the band: beat pattern, intensity and cues to a section',
 
 test('the beating right hand is never taken for a cue, even when the tracker mislabels it', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
   await page.getByRole('button', { name: '开始循环播放' }).click();
   const before = await bandState(page);
   // A fist beating time across the horn rows, called "left" by the tracker one frame in three.
@@ -195,31 +195,44 @@ test('the beating right hand is never taken for a cue, even when the tracker mis
   expect(Math.abs(after.tempo * 90 - 100)).toBeLessThan(8);
 });
 
-test('browsers without Web MIDI keep working on the stems', async ({ page }) => {
+test('without Web MIDI the big band plays on the built-in sampler', async ({ page }) => {
   await page.addInitScript(() => {
     delete Navigator.prototype.requestMIDIAccess;
     delete navigator.requestMIDIAccess;
   });
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' })).toBeDisabled();
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
+  await expect(page.getByLabel('大乐队输出')).toHaveValue('browser-sampler');
+  await expect(page.locator('.track-card')).toHaveCount(6);
+  await expect(page.locator('.engine-hint')).toContainText('浏览器内置音源');
+
   await page.getByRole('button', { name: '开始循环播放' }).click();
-  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-active-track-count', '3');
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true', { timeout: 20_000 });
+  const sampler = () => page.evaluate(() => window.__conductorDebug.session.sampler.debugSnapshot());
+  await expect.poll(async () => (await sampler()).played, { timeout: 5000 }).toBeGreaterThan(20);
+  const state = await sampler();
+  expect(state.loaded).toBe(true);
+  expect(state.contextState).toBe('running');
+
+  // Stopping silences the band.
+  await page.getByRole('button', { name: '停止播放' }).click();
+  await expect.poll(async () => (await sampler()).sounding, { timeout: 3000 }).toBe(0);
 });
 
-test('a machine with no MIDI ports stays on the stems with a notice', async ({ page }) => {
+test('a machine with no MIDI ports uses the built-in sampler', async ({ page }) => {
   await page.addInitScript(() => {
     navigator.requestMIDIAccess = async () => ({ outputs: new Map() });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
-  await expect(page.locator('.audio-notice')).toContainText('没有可用的 MIDI 端口');
-  await expect(page.locator('.track-card')).toHaveCount(3);
+  await page.getByRole('button', { name: '爵士大乐队' }).click();
+  await expect(page.getByLabel('大乐队输出')).toHaveValue('browser-sampler');
+  await expect(page.locator('.track-card')).toHaveCount(6);
 });
 
 test.describe('count-in', () => {
   test('the band enters on the downbeat after one conducted bar, at the conducted tempo', async ({ page }) => {
     await page.goto('/');
-    await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+    await page.getByRole('button', { name: '爵士大乐队' }).click();
     await page.getByRole('button', { name: '启动摄像头' }).click();
     await expect(page.locator('.connection-state')).toHaveText('实时识别中', { timeout: 30_000 });
     // Keep the camera "on" but let the test supply the hands.

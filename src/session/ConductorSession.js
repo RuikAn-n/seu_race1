@@ -7,6 +7,7 @@ import { HandTracker } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
 import { MidiRenderer } from '../renderers/MidiRenderer.js';
+import { SamplerPort } from '../renderers/sampler/SamplerPort.js';
 import { StemRenderer } from '../renderers/StemRenderer.js';
 import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
@@ -23,6 +24,8 @@ const TRAIL_LENGTH = 26;
 const SWING = 0.62;
 const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
+const SAMPLER_LOADING = '正在载入乐队音色…';
+const SAMPLER_FAILED = '乐队音色载入失败，请刷新页面重试';
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
@@ -126,6 +129,8 @@ export class ConductorSession {
     this.requestedTier = this.band.tier;
 
     this.transport = new Transport(PROJECT, LOOP_SECONDS);
+    // The big band in the browser, for computers without Logic or Web MIDI.
+    this.sampler = new SamplerPort();
     this.engines = {
       stems: new StemRenderer({ tracks: TRACKS, loopSeconds: LOOP_SECONDS }),
       midi: new MidiRenderer({
@@ -134,6 +139,7 @@ export class ConductorSession {
         transport: this.transport,
         secondsPerBeat: SPB,
         loopSeconds: LOOP_BY_ENGINE.midi,
+        virtualOutputs: [this.sampler],
       }),
     };
     this.renderer.setVolume(this.params.volume);
@@ -178,6 +184,11 @@ export class ConductorSession {
 
   get isBand() {
     return this.state.engine === 'midi';
+  }
+
+  /** The big band is playing through the browser's own sampler, not a MIDI port. */
+  get usingSampler() {
+    return this.isBand && this.engines.midi.output === this.sampler;
   }
 
   get trackIds() {
@@ -226,12 +237,14 @@ export class ConductorSession {
     });
     this.renderer.setVolume(this.params.volume);
     this.renderer.setTempo(this.params.tempo);
+    this.warmUpSampler();
   }
 
   selectMidiPort(id) {
     if (this.state.isPlaying) this.stopPlayback(false);
     this.engines.midi.selectPort(id);
     this.syncMidiPorts();
+    this.warmUpSampler();
   }
 
   syncMidiPorts() {
@@ -241,6 +254,24 @@ export class ConductorSession {
       if (this.state.isPlaying) this.stopPlayback(false);
       this.store.setState({ audioNotice: 'MIDI 端口已断开，请重新选择' });
     }
+  }
+
+  /**
+   * Load the band's samples as soon as the built-in port is chosen. That is a
+   * click, so the browser also lets audio start; playing need not wait later.
+   */
+  warmUpSampler() {
+    if (!this.usingSampler || this.sampler.loaded) return;
+    this.store.setState({ audioNotice: SAMPLER_LOADING });
+    this.sampler.prepare().then(
+      () => {
+        if (this.state.audioNotice === SAMPLER_LOADING) this.store.setState({ audioNotice: '' });
+      },
+      (error) => {
+        console.error(error);
+        this.store.setState({ audioNotice: SAMPLER_FAILED });
+      },
+    );
   }
 
   // ── parameters ────────────────────────────────────────────────────────
@@ -406,7 +437,10 @@ export class ConductorSession {
   async startPlayback({ when: requested, fromTop = false } = {}) {
     if (this.state.isPlaying) return;
     if (fromTop) this.transport.stop(this.renderer.now, true);
-    this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
+    this.store.setState({
+      audioNotice: this.isBand ? (this.usingSampler && !this.sampler.loaded ? SAMPLER_LOADING : '') : '正在解析音轨…',
+      standby: false,
+    });
     try {
       await this.renderer.ready();
       const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
@@ -428,7 +462,7 @@ export class ConductorSession {
       this.transport.stop(this.renderer.now);
       this.renderer.stopAll({ immediate: true });
       this.stopPlayheadLoop();
-      this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+      this.store.setState({ audioNotice: this.usingSampler ? SAMPLER_FAILED : this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
     }
   }
 
@@ -848,6 +882,7 @@ export class ConductorSession {
     this.stopPlayheadLoop();
     this.transport.stop(this.renderer.now);
     Object.values(this.engines).forEach((renderer) => void renderer.dispose());
+    void this.sampler.dispose();
     this.features.reset();
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // The engine resets to stems: MIDI access is requested again on demand.

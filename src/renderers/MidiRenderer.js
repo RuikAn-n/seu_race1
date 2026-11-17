@@ -7,9 +7,12 @@ const CC_EXPRESSION = 11;
 const CC_ALL_NOTES_OFF = 123;
 const CHANNELS = Array.from({ length: 16 }, (_, index) => index);
 
-/** Prefer the macOS IAC bus; its name is localized ("IAC驱动程序 总线1"). */
+/**
+ * Prefer the macOS IAC bus (its name is localized: "IAC驱动程序 总线1"), then
+ * a built-in port such as the browser sampler, then whatever is there.
+ */
 export const pickPort = (ports) =>
-  ports.find((port) => /iac/i.test(port.name)) ?? ports[0] ?? null;
+  ports.find((port) => /iac/i.test(port.name)) ?? ports.find((port) => port.virtual) ?? ports[0] ?? null;
 
 const defaultTimers = () => {
   try {
@@ -29,7 +32,9 @@ const defaultTimers = () => {
 
 /**
  * Plays the score through a Web MIDI output; the sound itself comes from
- * whatever listens on that port (Logic Pro through the IAC bus).
+ * whatever listens on that port: Logic Pro through the IAC bus, or the
+ * built-in sampler (renderers/sampler/SamplerPort.js), offered as a port of
+ * its own so it works without Web MIDI.
  *
  * Same interface as StemRenderer, so the session, transport and scheduler do
  * not care which engine is active. Tempo needs no time-stretching: only the
@@ -61,6 +66,7 @@ export class MidiRenderer {
     requestAccess = () => navigator.requestMIDIAccess(),
     timers = null,
     clock = () => performance.now() / 1000,
+    virtualOutputs = [],
   }) {
     this.sectionIds = new Set(sections.map((section) => section.id));
     this.table = events.map((event) => ({
@@ -83,6 +89,9 @@ export class MidiRenderer {
     this.requestAccess = requestAccess;
     this.timers = timers;
     this.clock = clock;
+    /** Ports that live in the page (same interface as a MIDIOutput), listed before the Web MIDI ones. */
+    this.virtualOutputs = virtualOutputs;
+    this.accessFailed = false;
 
     this.access = null;
     this.output = null;
@@ -106,26 +115,39 @@ export class MidiRenderer {
 
   // ── ports ─────────────────────────────────────────────────────────────
 
+  /**
+   * Ask for Web MIDI once. Without it (unsupported, or refused) the built-in
+   * ports still work; only with none of those does connecting fail.
+   */
   async connect() {
-    if (!this.access) {
-      this.access = await this.requestAccess();
-      this.access.onstatechange = () => {
-        if (this.output && this.output.state === 'disconnected') this.output = null;
-        this.onPortsChanged?.();
-      };
+    if (!this.access && !this.accessFailed) {
+      try {
+        this.access = await this.requestAccess();
+        this.access.onstatechange = () => {
+          if (this.output && this.output.state === 'disconnected') this.output = null;
+          this.onPortsChanged?.();
+        };
+      } catch (error) {
+        if (!this.virtualOutputs.length) throw error;
+        console.warn('[MidiRenderer] Web MIDI unavailable, using built-in ports only:', error);
+        this.accessFailed = true;
+      }
     }
     if (!this.output) this.selectPort(pickPort(this.listPorts())?.id);
     return this.listPorts();
   }
 
+  /** Built-in ports first, then the Web MIDI outputs. */
   listPorts() {
-    if (!this.access) return [];
-    return [...this.access.outputs.values()].map(({ id, name }) => ({ id, name }));
+    const builtIn = this.virtualOutputs.map(({ id, name }) => ({ id, name, virtual: true }));
+    if (!this.access) return builtIn;
+    return [...builtIn, ...[...this.access.outputs.values()].map(({ id, name }) => ({ id, name }))];
   }
 
   selectPort(id) {
     this.silence();
-    this.output = (id && this.access?.outputs.get(id)) || null;
+    const builtIn = this.virtualOutputs.find((port) => port.id === id);
+    this.output = (id && (builtIn ?? this.access?.outputs.get(id))) || null;
     return this.portId;
   }
 
@@ -137,6 +159,8 @@ export class MidiRenderer {
 
   async ready() {
     if (!this.output) throw new Error('No MIDI output selected');
+    // A built-in port loads its sounds here (and starts audio) before the first note.
+    await this.output.prepare?.();
     this.sendExpression(true);
     return this;
   }

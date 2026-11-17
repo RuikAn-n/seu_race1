@@ -127,23 +127,23 @@ function EngineSwitch() {
         type="button"
         className={`engine-option ${engine === 'midi' ? 'is-selected' : ''}`}
         aria-pressed={engine === 'midi'}
-        disabled={!midiSupported || midiConnecting}
-        title={midiSupported ? '通过 MIDI 驱动 Logic Pro 爵士大乐队' : '此浏览器不支持 Web MIDI，请使用 Chrome 或 Edge'}
+        disabled={midiConnecting}
+        title="16 人爵士大乐队：用浏览器内置音源，或通过 MIDI 驱动 Logic Pro"
         onClick={() => session.setEngine('midi')}
       >
-        {midiConnecting ? '正在连接…' : 'Logic 大乐队 (MIDI)'}
+        {midiConnecting ? '正在连接…' : '爵士大乐队'}
       </button>
       {engine === 'midi' && (
         <select
           className="engine-port"
-          aria-label="MIDI 输出端口"
+          aria-label="大乐队输出"
           value={midiPortId ?? ''}
           onChange={(event) => session.selectMidiPort(event.target.value)}
         >
           {midiPorts.map((port) => <option key={port.id} value={port.id}>{port.name}</option>)}
         </select>
       )}
-      {!midiSupported && <span className="engine-hint">当前浏览器不支持 Web MIDI，内置音轨可正常使用</span>}
+      {engine === 'midi' && !midiSupported && <span className="engine-hint">此浏览器不支持 Web MIDI，大乐队使用浏览器内置音源</span>}
     </div>
   );
 }
