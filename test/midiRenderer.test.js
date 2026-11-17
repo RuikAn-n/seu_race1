@@ -155,6 +155,43 @@ describe('MidiRenderer', () => {
     await assert.rejects(h.renderer.ready(), /No MIDI output/);
   });
 
+  const withoutWebMidi = (virtualOutputs) => new MidiRenderer({
+    sections,
+    events,
+    transport: new Transport(PROJECT, 4),
+    secondsPerBeat: 1,
+    loopSeconds: 4,
+    timers: { set: () => 1, clear: () => {} },
+    clock: () => 0,
+    requestAccess: async () => { throw new TypeError('navigator.requestMIDIAccess is not a function'); },
+    virtualOutputs,
+  });
+
+  it('without Web MIDI a built-in port connects, is chosen, and is prepared before playing', async () => {
+    let prepared = 0;
+    const sent = [];
+    const builtIn = { id: 'built-in', name: 'Built-in', state: 'connected', prepare: async () => { prepared += 1; }, send: (bytes) => sent.push(bytes) };
+    const renderer = withoutWebMidi([builtIn]);
+    assert.deepEqual(await renderer.connect(), [{ id: 'built-in', name: 'Built-in', virtual: true }]);
+    assert.equal(renderer.portId, 'built-in');
+    await renderer.ready();
+    assert.equal(prepared, 1);
+    assert.ok(sent.some((bytes) => (bytes[0] & 0xf0) === 0xb0 && bytes[1] === 11), 'expression sent');
+  });
+
+  it('without Web MIDI and no built-in port, connecting fails', async () => {
+    await assert.rejects(withoutWebMidi([]).connect(), /requestMIDIAccess/);
+  });
+
+  it('prefers IAC, then a built-in port, then the first port', () => {
+    const gs = { id: 'gs', name: 'Microsoft GS Wavetable Synth' };
+    const builtIn = { id: 'b', name: 'Built-in', virtual: true };
+    const iac = { id: 'i', name: 'IAC Driver Bus 1' };
+    assert.equal(pickPort([gs, builtIn, iac]).id, 'i');
+    assert.equal(pickPort([gs, builtIn]).id, 'b');
+    assert.equal(pickPort([gs]).id, 'gs');
+  });
+
   describe('passages', () => {
     const passages = [
       { start: 0, duration: 3.5, note: 60, velocity: 80, channel: 1, sectionId: 'a', variant: 'soft', keyswitch: 24 },
