@@ -244,5 +244,5 @@ export const BAND_PRESET = {
 
 export const PRESETS = [DEFAULT_PRESET, CUE_PRESET, BAND_PRESET];
 /** Which preset each sound engine is conducted with. */
-export const PRESET_BY_ENGINE = { stems: CUE_PRESET, midi: BAND_PRESET };
+export const PRESET_BY_ENGINE = { stems: CUE_PRESET, midi: BAND_PRESET, recorded: BAND_PRESET };
 export const ACTIVE_PRESET = CUE_PRESET;

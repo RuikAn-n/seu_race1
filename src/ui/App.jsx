@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PROJECT } from '../config/project.js';
+import { isBandEngine } from '../lib/engines.js';
 import { ConductorSession } from '../session/ConductorSession.js';
 import { CameraPanel } from './CameraPanel.jsx';
 import { MixerPanel } from './MixerPanel.jsx';
@@ -37,7 +38,7 @@ export default function App() {
 
 function Shell() {
   const engine = useSessionState(selectEngine);
-  const band = engine === 'midi';
+  const band = isBandEngine(engine);
   return (
     <div className="app-shell" data-engine={engine}>
       <Marquee />
