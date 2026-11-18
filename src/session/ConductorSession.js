@@ -1,6 +1,7 @@
 import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from '../config/project.js';
 import { BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
+import { DEFAULT_OUTPUT_LATENCY_MS, MAX_OUTPUT_LATENCY_MS, generalMidiSetup, isGeneralMidiPort } from '../config/generalMidi.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
 import { HandTracker } from '../input/HandTracker.js';
@@ -25,6 +26,17 @@ const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
+const LATENCY_KEY = 'conductor.outputLatencyMs';
+
+/** The output latency is a property of this computer's sound setup, so it is remembered here. */
+const storedLatency = () => {
+  try {
+    const value = Number(globalThis.localStorage?.getItem(LATENCY_KEY));
+    return Number.isFinite(value) && value > 0 ? clamp(value, 0, MAX_OUTPUT_LATENCY_MS) : DEFAULT_OUTPUT_LATENCY_MS;
+  } catch {
+    return DEFAULT_OUTPUT_LATENCY_MS;
+  }
+};
 const SPB = secondsPerBeat(PROJECT.bpm);
 
 const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {} });
@@ -61,6 +73,9 @@ const initialState = () => ({
   midiPorts: [],
   midiPortId: null,
   midiConnecting: false,
+  // General MIDI sound module (VirtualMIDISynth...) rather than Logic, and how early to send to it.
+  gmMode: false,
+  outputLatencyMs: storedLatency(),
   selectedTrackIds: TRACKS.map((track) => track.id),
   activeTrackIds: [],
   isPlaying: false,
@@ -236,11 +251,37 @@ export class ConductorSession {
 
   syncMidiPorts() {
     const midi = this.engines.midi;
-    this.store.setState({ midiPorts: midi.listPorts(), midiPortId: midi.portId });
+    const ports = midi.listPorts();
+    this.store.setState({ midiPorts: ports, midiPortId: midi.portId });
+    // A newly chosen port decides GM mode by its name; the checkbox can still override it.
+    if (midi.portId !== this.gmDecidedFor) {
+      this.gmDecidedFor = midi.portId;
+      this.setGeneralMidi(isGeneralMidiPort(ports.find(({ id }) => id === midi.portId)?.name));
+    }
     if (this.state.engine === 'midi' && !midi.portId) {
       if (this.state.isPlaying) this.stopPlayback(false);
       this.store.setState({ audioNotice: 'MIDI 端口已断开，请重新选择' });
     }
+  }
+
+  /** General MIDI mode: set up a GM sound module's instruments and leave out Logic's keyswitches. */
+  setGeneralMidi(on) {
+    const midi = this.engines.midi;
+    midi.setOutputLatency(on ? this.state.outputLatencyMs / 1000 : 0);
+    midi.setGeneralMidi(on ? generalMidiSetup() : null);
+    this.store.setState({ gmMode: Boolean(on) });
+  }
+
+  /** Milliseconds the GM module takes to sound a note: the band is sent that much earlier. */
+  setOutputLatency(ms) {
+    const value = clamp(Math.round(Number(ms) || 0), 0, MAX_OUTPUT_LATENCY_MS);
+    this.store.setState({ outputLatencyMs: value });
+    try {
+      globalThis.localStorage?.setItem(LATENCY_KEY, String(value));
+    } catch {
+      // storage unavailable: the value lasts until the page is reloaded
+    }
+    if (this.state.gmMode) this.engines.midi.setOutputLatency(value / 1000);
   }
 
   // ── parameters ────────────────────────────────────────────────────────
@@ -848,6 +889,8 @@ export class ConductorSession {
     this.stopPlayheadLoop();
     this.transport.stop(this.renderer.now);
     Object.values(this.engines).forEach((renderer) => void renderer.dispose());
+    this.engines.midi.setGeneralMidi(null);
+    this.gmDecidedFor = undefined;
     this.features.reset();
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // The engine resets to stems: MIDI access is requested again on demand.

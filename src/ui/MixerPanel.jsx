@@ -2,6 +2,7 @@ import { Check, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide
 import { CONDUCTING, PROJECT } from '../config/project.js';
 import { SCENES } from '../score/form.js';
 import { formatTime } from '../lib/math.js';
+import { MAX_OUTPUT_LATENCY_MS } from '../config/generalMidi.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
 const selectTracks = (state) => state.tracks;
@@ -10,6 +11,8 @@ const selectMidiSupported = (state) => state.midiSupported;
 const selectMidiConnecting = (state) => state.midiConnecting;
 const selectMidiPorts = (state) => state.midiPorts;
 const selectMidiPortId = (state) => state.midiPortId;
+const selectGmMode = (state) => state.gmMode;
+const selectOutputLatency = (state) => state.outputLatencyMs;
 const selectSelected = (state) => state.selectedTrackIds;
 const selectActive = (state) => state.activeTrackIds;
 const selectIsPlaying = (state) => state.isPlaying;
@@ -111,6 +114,8 @@ function EngineSwitch() {
   const midiConnecting = useSessionState(selectMidiConnecting);
   const midiPorts = useSessionState(selectMidiPorts);
   const midiPortId = useSessionState(selectMidiPortId);
+  const gmMode = useSessionState(selectGmMode);
+  const outputLatencyMs = useSessionState(selectOutputLatency);
 
   return (
     <div className="engine-row" data-engine={engine}>
@@ -142,6 +147,27 @@ function EngineSwitch() {
         >
           {midiPorts.map((port) => <option key={port.id} value={port.id}>{port.name}</option>)}
         </select>
+      )}
+      {engine === 'midi' && (
+        <label className="engine-gm" title="VirtualMIDISynth、Windows 自带 GS 音源等通用 MIDI 音源需要打开：自动为每个声部设置乐器，并去掉 Logic 专用的演奏法切换键">
+          <input type="checkbox" checked={gmMode} onChange={(event) => session.setGeneralMidi(event.target.checked)} />
+          GM 音源
+        </label>
+      )}
+      {engine === 'midi' && gmMode && (
+        <label className="engine-latency" title="音源发声需要的时间。乐队会提前这么多发出音符；听到的声音比手势慢就调大">
+          延迟补偿
+          <input
+            type="number"
+            min="0"
+            max={MAX_OUTPUT_LATENCY_MS}
+            step="10"
+            value={outputLatencyMs}
+            aria-label="延迟补偿（毫秒）"
+            onChange={(event) => session.setOutputLatency(event.target.value)}
+          />
+          ms
+        </label>
       )}
       {!midiSupported && <span className="engine-hint">当前浏览器不支持 Web MIDI，内置音轨可正常使用</span>}
     </div>

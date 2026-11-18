@@ -217,6 +217,9 @@ input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius
 .engine-option:disabled { cursor: not-allowed; opacity: .5; }
 .engine-port { min-height: 36px; padding: 0 8px; border: 1px solid var(--line); background: var(--panel-raised); color: var(--text); font-size: 12px; max-width: 260px; }
 .engine-hint { color: var(--muted); font-size: 12px; }
+.engine-gm, .engine-latency { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.engine-gm input { accent-color: var(--brass); }
+.engine-latency input { width: 64px; min-height: 30px; padding: 0 6px; border: 1px solid var(--line); background: var(--panel-raised); color: var(--text); font-size: 12px; }
 
 .lead-sheet { display: grid; grid-template-columns: auto 1fr; gap: 14px; margin-top: 20px; }
 .scene-tabs { display: grid; gap: 6px; }
