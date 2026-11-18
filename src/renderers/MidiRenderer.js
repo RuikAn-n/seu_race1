@@ -94,6 +94,10 @@ export class MidiRenderer {
     this.volume = 1;
     this.lastExpression = -1;
     this.sentCount = 0;
+    /** Setup messages when the port is a General MIDI module (config/generalMidi.js), else null. */
+    this.generalMidi = null;
+    /** Seconds the sound module takes to sound a note; everything is sent that much earlier. */
+    this.outputLatency = 0;
   }
 
   static get supported() {
@@ -137,6 +141,7 @@ export class MidiRenderer {
 
   async ready() {
     if (!this.output) throw new Error('No MIDI output selected');
+    this.sendSetup();
     this.sendExpression(true);
     return this;
   }
@@ -150,7 +155,7 @@ export class MidiRenderer {
   }
 
   send(bytes, time) {
-    this.output?.send(bytes, Math.max(time, this.clock()) * 1000);
+    this.output?.send(bytes, Math.max(time - this.outputLatency, this.clock()) * 1000);
     this.sentCount += 1;
   }
 
@@ -183,7 +188,8 @@ export class MidiRenderer {
     const { transport } = this;
     if (!transport.running) return;
     const now = this.clock();
-    const horizon = this.absoluteAt(now + this.lookAhead);
+    // Notes go out outputLatency early, so look that much further ahead.
+    const horizon = this.absoluteAt(now + this.lookAhead + this.outputLatency);
 
     this.sounding = this.sounding.filter((voice) => {
       if (voice.offAbsolute > horizon) return true;
@@ -274,7 +280,8 @@ export class MidiRenderer {
 
   play(channel, note, written, sectionId, onAbsolute, offAbsolute, now, keyswitch) {
     const onTime = this.transport.timeOfAbsolute(onAbsolute, now);
-    if (keyswitch != null && this.keyswitches.get(channel) !== keyswitch) {
+    // A GM module has no articulation keys: it would play them as low notes.
+    if (keyswitch != null && !this.generalMidi && this.keyswitches.get(channel) !== keyswitch) {
       this.keyswitches.set(channel, keyswitch);
       this.send([NOTE_ON | channel, keyswitch, 80], onTime - KEYSWITCH_LEAD);
       this.send([NOTE_OFF | channel, keyswitch, 0], onTime - KEYSWITCH_LEAD / 3);
@@ -309,13 +316,34 @@ export class MidiRenderer {
   /** All-notes-off after anything already queued in the port has played. */
   silence() {
     if (!this.output) return;
-    const at = this.clock() + this.lookAhead + 0.02;
+    const at = this.clock() + this.lookAhead + this.outputLatency + 0.02;
     CHANNELS.forEach((channel) => this.send([CONTROL_CHANGE | channel, CC_ALL_NOTES_OFF, 0], at));
   }
 
   stopPump() {
     if (this.timer != null) this.timers.clear(this.timer);
     this.timer = null;
+  }
+
+  // ── General MIDI ──────────────────────────────────────────────────────
+
+  /** Switch General MIDI mode on with its setup messages, or off with null. */
+  setGeneralMidi(setup) {
+    this.generalMidi = setup;
+    if (this.output && setup) {
+      this.sendSetup();
+      this.sendExpression(true);
+    }
+  }
+
+  setOutputLatency(seconds) {
+    this.outputLatency = Math.max(0, seconds);
+  }
+
+  sendSetup() {
+    if (!this.output || !this.generalMidi) return;
+    const now = this.clock();
+    this.generalMidi.forEach((bytes) => this.output.send(bytes, now * 1000));
   }
 
   setTempo() {
