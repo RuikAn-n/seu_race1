@@ -94,6 +94,8 @@ export class MidiRenderer {
     this.volume = 1;
     this.lastExpression = -1;
     this.sentCount = 0;
+    /** Called with every message sent and the time it is meant to sound, e.g. to record a take. */
+    this.tap = null;
   }
 
   static get supported() {
@@ -152,6 +154,7 @@ export class MidiRenderer {
   send(bytes, time) {
     this.output?.send(bytes, Math.max(time, this.clock()) * 1000);
     this.sentCount += 1;
+    this.tap?.(bytes, time);
   }
 
   /** Unwrapped transport position at context time `time`. */
