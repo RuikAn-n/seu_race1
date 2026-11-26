@@ -48,6 +48,8 @@ const defaultTimers = () => {
  * instrument is not already on it, whichever passage was playing before.
  */
 const KEYSWITCH_LEAD = 0.03;
+/** Expression a soloist plays at: a fixed level, loud enough to stand out over the band. */
+const SOLO_EXPRESSION = 118;
 
 export class MidiRenderer {
   constructor({
@@ -76,6 +78,9 @@ export class MidiRenderer {
     this.variants = new Map(); // sectionId -> [{ from: absolute, variant }], oldest first
     this.keyswitches = new Map(); // channel -> articulation key last sent
     this.oneShots = [];
+    // A soloist playing on its own clock: notes in context time, not score time.
+    this.solo = [];
+    this.soloChannel = null;
     this.transport = transport;
     this.loopSeconds = loopSeconds;
     this.lookAhead = lookAhead;
@@ -203,6 +208,7 @@ export class MidiRenderer {
 
     this.emit(this.cursor, horizon);
     this.cursor = horizon;
+    this.emitSolo(now + this.lookAhead);
     this.variants.forEach((timeline) => {
       while (timeline.length > 1 && timeline[1].from <= horizon) timeline.shift();
     });
@@ -251,6 +257,46 @@ export class MidiRenderer {
    */
   scheduleOneShots(notes) {
     this.oneShots.push(...notes.filter(({ at }) => at > this.cursor));
+  }
+
+  // ── soloist ───────────────────────────────────────────────────────────
+
+  /**
+   * A soloist who does not follow the transport (the piano cadenza): its notes
+   * are given in context seconds and are sent when they come into the
+   * look-ahead, whatever tempo the band is at. While it plays, its channel is
+   * kept out of the conductor's dynamics: no expression changes, no velocity
+   * scaling.
+   * @param {{ on: number, off: number, channel: number, note: number, velocity: number }[]} notes channel 1-based
+   */
+  playSolo(notes, channel) {
+    this.cancelSolo();
+    this.soloChannel = channel - 1;
+    this.solo = [...notes].sort((a, b) => a.on - b.on);
+    this.send([CONTROL_CHANGE | this.soloChannel, CC_EXPRESSION, SOLO_EXPRESSION], this.clock());
+    this.emitSolo(this.clock() + this.lookAhead);
+  }
+
+  /** Drop what the soloist has not played yet and hand the channel back to the conductor. */
+  cancelSolo({ silence = true } = {}) {
+    if (this.soloChannel == null) return;
+    const channel = this.soloChannel;
+    if (silence && this.solo.length) this.send([CONTROL_CHANGE | channel, CC_ALL_NOTES_OFF, 0], this.clock() + this.lookAhead + 0.02);
+    this.solo = [];
+    this.soloChannel = null;
+    if (this.lastExpression >= 0) this.send([CONTROL_CHANGE | channel, CC_EXPRESSION, this.lastExpression], this.clock());
+  }
+
+  get soloRemaining() {
+    return this.solo.length;
+  }
+
+  emitSolo(horizon) {
+    while (this.solo.length && this.solo[0].on <= horizon) {
+      const { on, off, channel, note, velocity } = this.solo.shift();
+      this.send([NOTE_ON | (channel - 1), note, clamp(Math.round(velocity), 1, 127)], on);
+      this.send([NOTE_OFF | (channel - 1), note, 0], off);
+    }
   }
 
   /** Send note-ons in (low, high], for one section or for all active ones. */
@@ -309,6 +355,7 @@ export class MidiRenderer {
     this.stopPump();
     this.silence();
     this.oneShots = [];
+    this.cancelSolo({ silence: false });
     this.keyswitches.clear();
     // Whatever each section was set to stays set for the next start.
     this.variants.forEach((timeline, sectionId) =>
@@ -351,7 +398,9 @@ export class MidiRenderer {
     if (!force && Math.abs(value - this.lastExpression) < 2) return;
     this.lastExpression = value;
     const now = this.clock();
-    CHANNELS.forEach((channel) => this.send([CONTROL_CHANGE | channel, CC_EXPRESSION, value], now));
+    CHANNELS.forEach((channel) => {
+      if (channel !== this.soloChannel) this.send([CONTROL_CHANGE | channel, CC_EXPRESSION, value], now);
+    });
   }
 
   activeTrackIds() {
@@ -364,6 +413,7 @@ export class MidiRenderer {
       activeSections: this.activeTrackIds(),
       soundingVoices: this.sounding.length,
       sentCount: this.sentCount,
+      soloRemaining: this.solo.length,
       loopSeconds: this.loopSeconds,
     };
   }

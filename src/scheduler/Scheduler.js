@@ -56,6 +56,28 @@ export class Scheduler {
     return targetAbsolute;
   }
 
+  /**
+   * Run `intent` when the transport reaches the unwrapped position
+   * `targetAbsolute` (score seconds), for targets the musical grid does not
+   * name, such as the top of a chorus.
+   */
+  enqueueAt(intent, targetAbsolute) {
+    if (!this.transport.running) {
+      this.dispatch(intent, this.now());
+      return null;
+    }
+    this.queue.push({ intent, targetAbsolute });
+    this.ensureTimer();
+    this.tick();
+    return targetAbsolute;
+  }
+
+  /** Forget the intents of `ruleId` that have not run yet. */
+  cancel(ruleId) {
+    this.queue = this.queue.filter((entry) => entry.intent.ruleId !== ruleId);
+    if (!this.queue.length) this.stopTimer();
+  }
+
   tick() {
     const now = this.now();
     if (!this.transport.running) {

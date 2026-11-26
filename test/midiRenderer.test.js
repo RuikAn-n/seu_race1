@@ -254,4 +254,43 @@ describe('MidiRenderer', () => {
       assert.ok(!ons(h).some(({ bytes }) => bytes[1] === 50));
     });
   });
+  it('a soloist plays on its own clock, whatever the band tempo, and keeps its own expression', async () => {
+    const h = setup();
+    await h.renderer.connect();
+    h.transport.start(0, 0);
+    h.renderer.start('a', 0, 0);
+    h.renderer.playSolo([
+      { on: 0.5, off: 0.9, channel: 3, note: 72, velocity: 90 },
+      { on: 1.5, off: 1.9, channel: 3, note: 74, velocity: 200 },
+    ], 3);
+    h.run(0.6);
+    h.transport.setTempo(1.5, 0.6);
+    h.renderer.setVolume(0.2);
+    h.run(2);
+    const solo = h.sent.filter(({ bytes }) => (bytes[0] & 0x0f) === 2);
+    const ons = solo.filter(({ bytes }) => (bytes[0] & 0xf0) === 0x90);
+    assert.deepEqual(ons.map(({ bytes }) => [bytes[1], bytes[2]]), [[72, 90], [74, 127]]);
+    near(ons[0].ms, 500);
+    near(ons[1].ms, 1500);
+    const expression = solo.filter(({ bytes }) => bytes[0] === 0xb2 && bytes[1] === 11);
+    assert.equal(expression.length, 1, 'the conductor\'s volume does not reach the soloist');
+    assert.equal(h.renderer.soloRemaining, 0);
+  });
+
+  it('cancelling the soloist silences its channel and gives the expression back', async () => {
+    const h = setup();
+    await h.renderer.connect();
+    h.transport.start(0, 0);
+    h.renderer.start('a', 0, 0);
+    await h.renderer.ready();
+    h.renderer.playSolo([{ on: 2, off: 2.5, channel: 3, note: 72, velocity: 90 }], 3);
+    h.run(0.5);
+    h.renderer.cancelSolo();
+    h.run(3);
+    const solo = h.sent.filter(({ bytes }) => (bytes[0] & 0x0f) === 2);
+    assert.equal(solo.filter(({ bytes }) => (bytes[0] & 0xf0) === 0x90).length, 0);
+    assert.ok(solo.some(({ bytes }) => bytes[0] === 0xb2 && bytes[1] === 123));
+    // The conductor's level on ready(), the soloist's, then the conductor's again.
+    assert.equal(solo.filter(({ bytes }) => bytes[0] === 0xb2 && bytes[1] === 11).length, 3);
+  });
 });
