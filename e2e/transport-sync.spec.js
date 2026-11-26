@@ -85,7 +85,14 @@ test('turning the camera off mid-performance keeps the tempo; when stopped it re
   await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.3, { force: true }));
   expect(await tempoAfterCameraOff()).toBeCloseTo(1.3, 5);
 
-  await page.evaluate(() => window.__conductorDebug.session.stopPlayback(false));
+  // Stopping once the camera is off: the next performance starts at the written tempo.
+  await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.3, { force: true }));
+  const tempoAfterStop = await page.evaluate(() => {
+    const { session } = window.__conductorDebug;
+    session.stopPlayback(false);
+    return session.transport.tempo;
+  });
+  expect(tempoAfterStop).toBeCloseTo(1, 5);
   expect(await tempoAfterCameraOff()).toBeCloseTo(1, 5);
 });
 

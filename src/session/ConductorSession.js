@@ -448,6 +448,9 @@ export class ConductorSession {
       activeTrackIds: [],
       ...this.barBeat(position),
     });
+    // With no camera there is nobody left to give a tempo: the next start is at
+    // the written tempo, not at whatever the last conductor left behind.
+    if (this.state.cameraState !== 'ready') this.setParam('tempo', 1, { force: true });
     this.syncPendingRules();
   }
 
