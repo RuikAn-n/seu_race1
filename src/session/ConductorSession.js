@@ -448,6 +448,9 @@ export class ConductorSession {
       activeTrackIds: [],
       ...this.barBeat(position),
     });
+    // With no camera there is nobody left to give a tempo: the next start is at
+    // the written tempo, not at whatever the last conductor left behind.
+    if (this.state.cameraState !== 'ready') this.setParam('tempo', 1, { force: true });
     this.syncPendingRules();
   }
 
@@ -691,7 +694,9 @@ export class ConductorSession {
     this.trail = [];
     this.sides.reset();
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
-    this.setParam('tempo', 1, { force: true });
+    // Mid-performance the band keeps the tempo it was last given; a sudden jump
+    // back to the written tempo would sound like a mistake.
+    if (!this.transport.running) this.setParam('tempo', 1, { force: true });
   }
 
   releaseStream() {

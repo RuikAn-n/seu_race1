@@ -71,6 +71,31 @@ test('keeps every selected loop aligned when a track rejoins mid-play', async ({
   expect(maxAnchorSpreadSamples(phases)).toBeLessThan(1);
 });
 
+test('turning the camera off mid-performance keeps the tempo; when stopped it resets', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+
+  const tempoAfterCameraOff = () => page.evaluate(() => {
+    const { session } = window.__conductorDebug;
+    session.stopCamera();
+    return session.transport.tempo;
+  });
+
+  await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.3, { force: true }));
+  expect(await tempoAfterCameraOff()).toBeCloseTo(1.3, 5);
+
+  // Stopping once the camera is off: the next performance starts at the written tempo.
+  await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.3, { force: true }));
+  const tempoAfterStop = await page.evaluate(() => {
+    const { session } = window.__conductorDebug;
+    session.stopPlayback(false);
+    return session.transport.tempo;
+  });
+  expect(tempoAfterStop).toBeCloseTo(1, 5);
+  expect(await tempoAfterCameraOff()).toBeCloseTo(1, 5);
+});
+
 test('loops are exactly 8 bars at 90 BPM', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '开始循环播放' }).click();
