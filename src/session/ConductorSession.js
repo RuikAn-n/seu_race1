@@ -162,6 +162,8 @@ export class ConductorSession {
     this.inferenceUiTick = 0;
     this.trail = [];
     this.countIn = 0;
+    /** A final cut-off waiting for the end of its bar (setTimeout id), or null. */
+    this.cutoffTimer = null;
   }
 
   get state() {
@@ -405,6 +407,8 @@ export class ConductorSession {
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
     if (this.state.isPlaying) return;
+    // A cut-off asked of an earlier performance must not end this one.
+    this.cancelCutoff();
     if (fromTop) this.transport.stop(this.renderer.now, true);
     this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
@@ -433,6 +437,7 @@ export class ConductorSession {
   }
 
   stopPlayback(resetPosition = false) {
+    this.cancelCutoff();
     const position = this.transport.stop(this.renderer.now, resetPosition);
     this.scheduler.flush();
     this.stopPlayheadLoop();
@@ -444,6 +449,13 @@ export class ConductorSession {
       ...this.barBeat(position),
     });
     this.syncPendingRules();
+  }
+
+  /** Forget a cut-off that is still waiting for its bar line. */
+  cancelCutoff() {
+    if (this.cutoffTimer == null) return;
+    clearTimeout(this.cutoffTimer);
+    this.cutoffTimer = null;
   }
 
   barBeat(position) {
@@ -571,7 +583,13 @@ export class ConductorSession {
           break;
         case 'stopPlayback':
           // Let the bar finish sounding, then put the band down.
-          if (this.transport.running) setTimeout(() => this.stopPlayback(true), Math.max(0, (when - this.renderer.now) * 1000));
+          if (this.transport.running) {
+            this.cancelCutoff();
+            this.cutoffTimer = setTimeout(() => {
+              this.cutoffTimer = null;
+              this.stopPlayback(true);
+            }, Math.max(0, (when - this.renderer.now) * 1000));
+          }
           break;
         default:
           console.warn('[ConductorSession] unknown action', action);
@@ -842,6 +860,7 @@ export class ConductorSession {
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
+    this.cancelCutoff();
     this.tracker.dispose();
     this.releaseStream();
     this.scheduler.dispose();
