@@ -170,6 +170,8 @@ export class ConductorSession {
     this.inferenceUiTick = 0;
     this.trail = [];
     this.countIn = 0;
+    /** A final cut-off waiting for the end of its bar (setTimeout id), or null. */
+    this.cutoffTimer = null;
   }
 
   get state() {
@@ -417,6 +419,8 @@ export class ConductorSession {
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
     if (this.state.isPlaying) return;
+    // A cut-off asked of an earlier performance must not end this one.
+    this.cancelCutoff();
     if (fromTop) this.transport.stop(this.renderer.now, true);
     this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
@@ -445,6 +449,7 @@ export class ConductorSession {
   }
 
   stopPlayback(resetPosition = false) {
+    this.cancelCutoff();
     const position = this.transport.stop(this.renderer.now, resetPosition);
     this.scheduler.flush();
     this.stopPlayheadLoop();
@@ -455,7 +460,17 @@ export class ConductorSession {
       activeTrackIds: [],
       ...this.barBeat(position),
     });
+    // With no camera there is nobody left to give a tempo: the next start is at
+    // the written tempo, not at whatever the last conductor left behind.
+    if (this.state.cameraState !== 'ready') this.setParam('tempo', 1, { force: true });
     this.syncPendingRules();
+  }
+
+  /** Forget a cut-off that is still waiting for its bar line. */
+  cancelCutoff() {
+    if (this.cutoffTimer == null) return;
+    clearTimeout(this.cutoffTimer);
+    this.cutoffTimer = null;
   }
 
   barBeat(position) {
@@ -583,7 +598,13 @@ export class ConductorSession {
           break;
         case 'stopPlayback':
           // Let the bar finish sounding, then put the band down.
-          if (this.transport.running) setTimeout(() => this.stopPlayback(true), Math.max(0, (when - this.renderer.now) * 1000));
+          if (this.transport.running) {
+            this.cancelCutoff();
+            this.cutoffTimer = setTimeout(() => {
+              this.cutoffTimer = null;
+              this.stopPlayback(true);
+            }, Math.max(0, (when - this.renderer.now) * 1000));
+          }
           break;
         default:
           console.warn('[ConductorSession] unknown action', action);
@@ -685,7 +706,9 @@ export class ConductorSession {
     this.trail = [];
     this.sides.reset();
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
-    this.setParam('tempo', 1, { force: true });
+    // Mid-performance the band keeps the tempo it was last given; a sudden jump
+    // back to the written tempo would sound like a mistake.
+    if (!this.transport.running) this.setParam('tempo', 1, { force: true });
   }
 
   releaseStream() {
@@ -834,9 +857,13 @@ export class ConductorSession {
       if (this.isBand) {
         const midi = this.engines.midi;
         const startedAt = midi.now;
-        const recording = createMidiRecording({ startedAt });
+        const recording = createMidiRecording({
+          startedAt,
+          maxSeconds: MAX_TAKE_SECONDS,
+          onLimit: () => this.store.setState({ audioNotice: `录音已满 ${MAX_TAKE_SECONDS / 60} 分钟，点「停止并下载」保存` }),
+        });
         midi.tap = (bytes, time) => recording.add(bytes, time);
-        this.take = { kind: 'midi', recording, seconds: () => midi.now - startedAt };
+        this.take = { kind: 'midi', recording, seconds: () => Math.min(midi.now - startedAt, MAX_TAKE_SECONDS) };
       } else {
         const stems = this.engines.stems;
         await stems.ready();
@@ -911,6 +938,7 @@ export class ConductorSession {
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
+    this.cancelCutoff();
     if (this.take) {
       clearInterval(this.takeTimer);
       this.engines.midi.tap = null;

@@ -195,6 +195,26 @@ test('the beating right hand is never taken for a cue, even when the tracker mis
   expect(Math.abs(after.tempo * 90 - 100)).toBeLessThan(8);
 });
 
+test('a cut-off still waiting for its bar line does not stop a performance started after it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+
+  // Both fists asked for the final cut-off; it falls due at the end of the bar, 1.5 s away.
+  // Before then the band is stopped and started again.
+  await page.evaluate(async () => {
+    const { session } = window.__conductorDebug;
+    session.executeIntent({ ruleId: 'cut-off', actions: [{ type: 'stopPlayback' }] }, session.renderer.now + 1.5);
+    session.stopPlayback(false);
+    await session.startPlayback();
+  });
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+  await page.waitForTimeout(2500);
+  // The old cut-off was for the performance that already stopped.
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+});
+
 test('browsers without Web MIDI keep working on the stems', async ({ page }) => {
   await page.addInitScript(() => {
     delete Navigator.prototype.requestMIDIAccess;

@@ -21,6 +21,24 @@ const noteOns = (bytes) => {
   return found;
 };
 
+/** Program changes in a format 0 SMF. */
+const programChanges = (bytes) => {
+  const end = 22 + (((bytes[18] << 24) | (bytes[19] << 16) | (bytes[20] << 8) | bytes[21]) >>> 0);
+  let count = 0;
+  let at = 22;
+  while (at < end) {
+    while (bytes[at++] & 0x80); // delta time
+    const status = bytes[at];
+    if (status === 0xff) {
+      at += 3 + bytes[at + 2];
+      continue;
+    }
+    if ((status & 0xf0) === 0xc0) count += 1;
+    at += (status & 0xf0) === 0xc0 || (status & 0xf0) === 0xd0 ? 2 : 3;
+  }
+  return count;
+};
+
 const stopAndDownload = async (page) => {
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: /停止并下载/ }).click();
@@ -49,9 +67,10 @@ test('a take on the audio loops downloads as a WAV of what was heard', async ({ 
   await expect(page.getByRole('button', { name: '录制 WAV' })).toBeVisible();
 });
 
-test('a take of the big band downloads as a MIDI file of its notes, without the Logic keyswitches', async ({ page }) => {
+test('a take of the big band downloads as a MIDI file of what was sent to Logic, keyswitches included', async ({ page }) => {
   await page.addInitScript(() => {
-    const output = { id: 'iac', name: 'IAC Driver Bus 1', state: 'connected', send() {} };
+    window.__sent = [];
+    const output = { id: 'iac', name: 'IAC Driver Bus 1', state: 'connected', send(bytes) { window.__sent.push([...bytes]); } };
     navigator.requestMIDIAccess = async () => ({ outputs: new Map([[output.id, output]]) });
   });
   await page.goto('/');
@@ -65,8 +84,18 @@ test('a take of the big band downloads as a MIDI file of its notes, without the 
   expect(String.fromCharCode(...bytes.subarray(0, 4))).toBe('MThd');
   const notes = noteOns(bytes);
   expect(notes.length).toBeGreaterThan(10);
+
+  // The keyswitches Logic received are in the file too, so it replays the same through the template.
   const winds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14];
-  expect(notes.filter(([channel, note]) => winds.includes(channel) && note < 34)).toEqual([]);
+  const isKeyswitch = ([channel, note]) => winds.includes(channel) && note < 34;
+  const sent = await page.evaluate(() => window.__sent);
+  const sentKeyswitches = sent.filter(([status, note, velocity]) => (status & 0xf0) === 0x90 && velocity > 0 && isFinite(note))
+    .map(([status, note]) => [(status & 0x0f) + 1, note]).filter(isKeyswitch);
+  expect(sentKeyswitches.length).toBeGreaterThan(0);
+  expect(notes.filter(isKeyswitch).length).toBeGreaterThan(0);
+  // Nothing was added that Logic did not get: no program changes.
+  expect(sent.some(([status]) => (status & 0xf0) === 0xc0)).toBe(false);
+  expect(programChanges(bytes)).toBe(0);
 });
 
 test('the sound source cannot be switched while a take is being recorded', async ({ page }) => {

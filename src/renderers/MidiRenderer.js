@@ -154,7 +154,13 @@ export class MidiRenderer {
   send(bytes, time) {
     this.output?.send(bytes, Math.max(time, this.clock()) * 1000);
     this.sentCount += 1;
-    this.tap?.(bytes, time);
+    if (!this.tap) return;
+    // The take only listens: whatever goes wrong there, the band keeps playing.
+    try {
+      this.tap(bytes, time);
+    } catch (error) {
+      console.error('[MidiRenderer] recording tap failed', error);
+    }
   }
 
   /** Unwrapped transport position at context time `time`. */

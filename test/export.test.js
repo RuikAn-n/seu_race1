@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DRUM_CHANNEL } from '../src/config/bigBand.js';
 import { PPQ, TICKS_PER_SECOND, createMidiRecording } from '../src/export/midiRecording.js';
 import { encodeWav } from '../src/export/wav.js';
 
@@ -57,13 +56,8 @@ describe('export: WAV', () => {
 });
 
 describe('export: MIDI recording', () => {
-  const parts = [
-    { id: 'alto1', channel: 1, range: [56, 80] },
-    { id: 'drums', channel: DRUM_CHANNEL, range: [35, 59] },
-  ];
-
   it('writes a format 0 file at 120 BPM that times events in real seconds from the start of the take', () => {
-    const take = createMidiRecording({ startedAt: 10, parts });
+    const take = createMidiRecording({ startedAt: 10 });
     take.add([0x90, 60, 100], 11);
     take.add([0x80, 60, 0], 11.5);
     take.add([0x99, 36, 90], 12);
@@ -83,25 +77,40 @@ describe('export: MIDI recording', () => {
     assert.equal(smf.events.at(-1).tick, 3 * TICKS_PER_SECOND);
   });
 
-  it('gives each channel its GM instrument at the start, so any player plays the right sounds', () => {
-    const smf = readSmf(createMidiRecording({ startedAt: 0, parts }).toFile(1));
-    const programs = smf.events.filter(({ bytes }) => bytes && (bytes[0] & 0xf0) === 0xc0);
-    assert.deepEqual(programs.map(({ tick, bytes }) => [tick, ...bytes]), [[0, 0xc0, 65], [0, 0xc0 | (DRUM_CHANNEL - 1), 0]]);
-  });
-
-  it('leaves out the Logic keyswitches, program changes from elsewhere, and anything after the end', () => {
-    const take = createMidiRecording({ startedAt: 0, parts });
-    take.add([0x90, 24, 80], 0.1); // keyswitch below the alto range
-    take.add([0xc0, 10], 0.1);
-    take.add([0xb0, 11, 90], 0.2); // expression is kept
+  it('keeps every message as sent to Logic, keyswitches included, and adds nothing', () => {
+    const take = createMidiRecording({ startedAt: 0 });
+    take.add([0x90, 24, 80], 0.1); // Studio Horns keyswitch
+    take.add([0x80, 24, 0], 0.15);
+    take.add([0xb0, 11, 90], 0.2); // expression
+    take.add([0xc0, 10], 0.3);
+    take.add([0xf0, 0x7e, 0xf7], 0.4); // not a channel message
     take.add([0x90, 64, 90], 5); // after the end
     const smf = readSmf(take.toFile(1));
-    const sent = smf.events.filter(({ bytes, tick }) => bytes && tick > 0).map(({ bytes }) => bytes);
-    assert.deepEqual(sent, [[0xb0, 11, 90]]);
+    const sent = smf.events.filter(({ bytes }) => bytes).map(({ tick, bytes }) => [tick, ...bytes]);
+    assert.deepEqual(sent, [
+      [Math.round(0.1 * TICKS_PER_SECOND), 0x90, 24, 80],
+      [Math.round(0.15 * TICKS_PER_SECOND), 0x80, 24, 0],
+      [Math.round(0.2 * TICKS_PER_SECOND), 0xb0, 11, 90],
+      [Math.round(0.3 * TICKS_PER_SECOND), 0xc0, 10],
+    ]);
+  });
+
+  it('stops keeping messages at the time limit and says so once', () => {
+    let limits = 0;
+    const take = createMidiRecording({ startedAt: 0, maxSeconds: 2, onLimit: () => { limits += 1; } });
+    take.add([0x90, 60, 100], 1);
+    take.add([0x90, 62, 100], 3);
+    take.add([0x90, 64, 100], 4);
+    assert.equal(limits, 1);
+    assert.equal(take.count, 1);
+    const smf = readSmf(take.toFile(10));
+    assert.equal(smf.events.at(-1).tick, 2 * TICKS_PER_SECOND);
+    const offs = smf.events.filter(({ bytes }) => bytes && (bytes[0] & 0xf0) === 0x80);
+    assert.deepEqual(offs.map(({ tick, bytes }) => [tick, bytes[1]]), [[2 * TICKS_PER_SECOND, 60]]);
   });
 
   it('ends the notes still sounding when the take stops', () => {
-    const take = createMidiRecording({ startedAt: 0, parts });
+    const take = createMidiRecording({ startedAt: 0 });
     take.add([0x90, 60, 100], 0.5);
     take.add([0x90, 62, 100], 0.5);
     take.add([0x80, 62, 0], 0.7);

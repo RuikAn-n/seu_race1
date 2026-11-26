@@ -4,6 +4,6 @@ test-results/
 playwright-report/
 .DS_Store
 
-# Local source audio files; the app uses the MP3 copies in public/audio/.
+# Local source audio; the app plays the FLAC loops in public/audio/ (scripts/prepare_loops.py).
 *.wav
 /*.mp3

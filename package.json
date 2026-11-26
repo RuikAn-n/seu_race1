@@ -1,6 +1,7 @@
 {
-  "name": "test",
+  "name": "gesture-big-band",
   "version": "1.0.0",
+  "private": true,
   "description": "Gesture-driven music conducting demo",
   "main": "index.html",
   "scripts": {

@@ -184,7 +184,7 @@ function RecordButton({ band }) {
       type="button"
       onClick={toggle}
       aria-pressed={recording}
-      title={band ? '把这次指挥录成 MIDI 文件：乐队的每个音符，任何播放器或 DAW 都能打开' : '把这次指挥录成 WAV 音频：和你听到的完全一样'}
+      title={band ? '把这次指挥录成 MIDI 文件：发给 Logic 的每条消息原样保存，拖回 Logic 模板即可重放' : '把这次指挥录成 WAV 音频：和你听到的完全一样'}
     >
       <Circle size={13} fill="currentColor" />
       <span>{recording ? `停止并下载 ${formatTime(seconds)}` : band ? '录制 MIDI' : '录制 WAV'}</span>
