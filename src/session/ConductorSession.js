@@ -15,7 +15,10 @@ import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
 import { Scheduler } from '../scheduler/Scheduler.js';
 import { BAND_EVENTS, CHORUS_BEATS, DRUM, variantOf } from '../score/bigBandScore.js';
-import { SCENES } from '../score/form.js';
+import { CADENZA_SCENE, SCENES } from '../score/form.js';
+import {
+  CADENZA_SECONDS, TEMPO_MAP, beatAt, bpmAt, cadenzaPerformance, createCadenzaGuide,
+} from '../score/cadenza.js';
 import { secondsPerBeat } from '../transport/musicalTime.js';
 import { Transport } from '../transport/Transport.js';
 
@@ -30,6 +33,10 @@ const METER_UI_THRESHOLD = 0.008;
 const MAX_TAKE_SECONDS = 300;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
+/** The section that plays the cadenza, and its MIDI channel. */
+const SOLOIST = 'piano';
+const SOLOIST_CHANNEL = BIG_BAND_SECTIONS.find(({ id }) => id === SOLOIST).parts[0].channel;
+const CADENZA_RULES = ['cadenza', 'cadenza-end', 'cadenza-piano'];
 const SPB = secondsPerBeat(PROJECT.bpm);
 
 const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {} });
@@ -93,6 +100,26 @@ const initialState = () => ({
   pendingRules: '',
   leftPose: '',
   loopSeconds: LOOP_SECONDS,
+  // ── piano cadenza ──
+  cadenzaAllowed: false,
+  // 'off' | 'armed' (waiting for the next chorus) | 'playing' | 'done'
+  cadenzaPhase: 'off',
+  cadenzaBarsToGo: null,
+  // Beats from the top of the cadenza: where the soloist is, and where the band is.
+  cadenzaBeat: 0,
+  cadenzaBandBeat: 0,
+  cadenzaTargetBpm: TEMPO_MAP[0][1],
+  // Score so far (0..100), null before anything was judged.
+  cadenzaLive: null,
+  // Without a camera the band follows the soloist by itself, and nothing is scored.
+  cadenzaAuto: false,
+  cadenzaResult: null,
+  // What the conductor's beat asks of the band, before the guide steps in.
+  cadenzaRequestedBpm: null,
+  // 'free' | 'limit' (held at the wall) | 'calibrate' (brought back after a checkpoint)
+  cadenzaAssist: 'free',
+  // One per two bars: { fromBar, toBar, drift, kind: 'rush' | 'drag' | 'steady' }
+  cadenzaVerdicts: [],
 });
 
 const gestureLabelFor = (left, right, engine) => {
@@ -172,6 +199,12 @@ export class ConductorSession {
     this.countIn = 0;
     /** A final cut-off waiting for the end of its bar (setTimeout id), or null. */
     this.cutoffTimer = null;
+    /** The cadenza being played: when it started, and how the band is doing. */
+    this.cadenza = null;
+    /** Where the armed cadenza will start (unwrapped transport position). */
+    this.cadenzaAt = null;
+    /** The chorus the band goes back to after the cadenza. */
+    this.cadenzaReturn = null;
   }
 
   get state() {
@@ -237,6 +270,10 @@ export class ConductorSession {
       standby: false,
       bar: 0,
       beat: 0,
+      cadenzaAllowed: false,
+      cadenzaPhase: 'off',
+      cadenzaBarsToGo: null,
+      cadenzaResult: null,
     });
     this.renderer.setVolume(this.params.volume);
     this.renderer.setTempo(this.params.tempo);
@@ -262,7 +299,13 @@ export class ConductorSession {
   setParam(name, value, { force = false } = {}) {
     const spec = PARAMS[name];
     if (!spec) return;
-    const next = clamp(value, spec.min, spec.max);
+    let next = clamp(value, spec.min, spec.max);
+    // Under the cadenza the conductor's tempo is a request: the guide keeps the band near the soloist.
+    const run = this.cadenza;
+    if (name === 'tempo' && run && this.renderer.now >= run.startTime) {
+      run.requested = next;
+      next = clamp(run.guide.govern(next), spec.min, spec.max);
+    }
     this.params[name] = next;
 
     if (name === 'tempo') {
@@ -287,7 +330,11 @@ export class ConductorSession {
   /** Send every section the passage it should be on from context time `when`. */
   applyBand(when) {
     const levels = levelsOf(this.band);
-    SECTION_IDS.forEach((id) => this.engines.midi.setVariant(id, variantOf(this.band.scene, levels[id]), when));
+    SECTION_IDS.forEach((id) => {
+      // While the soloist plays, its section is the soloist's, whatever the band does.
+      const variant = id === SOLOIST && this.cadenza ? null : variantOf(this.band.scene, levels[id]);
+      this.engines.midi.setVariant(id, variant, when);
+    });
     this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene });
   }
 
@@ -347,9 +394,152 @@ export class ConductorSession {
   }
 
   setScene(scene) {
-    if (!SCENES.some(({ id }) => id === scene)) return;
+    if (!SCENES.some(({ id }) => id === scene) || this.inCadenza) return;
     this.scheduler.enqueue({ ruleId: `scene-${scene}`, quantize: 'phrase', actions: [{ type: 'setScene', scene }] });
     this.syncPendingRules();
+  }
+
+  // ── big band: the piano cadenza ───────────────────────────────────────
+
+  /** The band is under the cadenza, or the soloist is still playing. */
+  get inCadenza() {
+    return this.cadenza != null || this.band.scene === CADENZA_SCENE.id;
+  }
+
+  /**
+   * Allow the cadenza: at the top of the next chorus the piano takes eight bars
+   * on its own clock while the band pads under it. Once it has started it
+   * cannot be called off; switching off before that cancels it.
+   */
+  setCadenzaAllowed(allowed) {
+    if (!this.isBand || this.inCadenza) return;
+    this.scheduler.cancel('cadenza');
+    this.cadenzaAt = null;
+    if (!allowed) {
+      this.store.setState({ cadenzaAllowed: false, cadenzaPhase: 'off', cadenzaBarsToGo: null });
+      return;
+    }
+    this.store.setState({ cadenzaAllowed: true, cadenzaPhase: 'armed', cadenzaResult: null, cadenzaLive: null, cadenzaVerdicts: [] });
+    this.queueCadenza();
+  }
+
+  /** Book the armed cadenza for the next chorus top at least a bar away. */
+  queueCadenza() {
+    if (!this.transport.running || this.state.cadenzaPhase !== 'armed' || this.cadenzaAt != null) return;
+    const position = this.transport.advance(this.renderer.now);
+    const chorus = this.transport.duration;
+    let boundary = (Math.floor(position / chorus + 1e-9) + 1) * chorus;
+    if (boundary - position < SPB * PROJECT.beatsPerBar) boundary += chorus;
+    this.cadenzaAt = this.transport.absolute + (boundary - position);
+    this.scheduler.enqueueAt({ ruleId: 'cadenza', actions: [{ type: 'startCadenza', at: this.cadenzaAt }] }, this.cadenzaAt);
+    this.updateCadenza(this.renderer.now);
+  }
+
+  beginCadenza(startAbs, when) {
+    this.cadenzaAt = null;
+    this.cadenzaReturn = this.band.scene;
+    const auto = this.state.cameraState !== 'ready';
+    this.cadenza = {
+      startAbs,
+      startTime: when,
+      endTime: when + CADENZA_SECONDS,
+      guide: createCadenzaGuide({ bpm: PROJECT.bpm }),
+      requested: this.params.tempo,
+      auto,
+    };
+    this.band.scene = CADENZA_SCENE.id;
+    this.applyBand(when);
+    this.engines.midi.playSolo(cadenzaPerformance(when, SOLOIST_CHANNEL), SOLOIST_CHANNEL);
+    // The band plays one chorus under the soloist, then goes back to its tune.
+    this.scheduler.enqueueAt(
+      { ruleId: 'cadenza-end', actions: [{ type: 'endCadenza' }] },
+      startAbs + CHORUS_BEATS * SPB,
+    );
+    this.store.setState({
+      cadenzaPhase: 'playing',
+      cadenzaAuto: auto,
+      cadenzaBarsToGo: null,
+      cadenzaLive: null,
+      cadenzaBeat: 0,
+      cadenzaBandBeat: 0,
+      cadenzaVerdicts: [],
+      cadenzaAssist: 'free',
+    });
+  }
+
+  /** Follow the soloist: score the band against it, or (no camera) steer the band onto it. */
+  updateCadenza(now) {
+    const { cadenzaPhase } = this.state;
+    if (cadenzaPhase === 'armed' && this.cadenzaAt != null) {
+      const bars = Math.ceil((this.cadenzaAt - this.transport.absolute) / (SPB * PROJECT.beatsPerBar) - 1e-6);
+      this.store.setState({ cadenzaBarsToGo: Math.max(0, bars) });
+    }
+    const run = this.cadenza;
+    if (!run || now < run.startTime) return;
+    if (now >= run.endTime) {
+      this.finishCadenza();
+      return;
+    }
+    const soloBeat = beatAt(now - run.startTime);
+    const bandBeat = (this.transport.absolute - run.startAbs) / SPB;
+    const drift = bandBeat - soloBeat;
+    // No camera: nobody to follow the soloist but the band itself.
+    if (run.auto) run.requested = (bpmAt(soloBeat) / PROJECT.bpm) * (1 - clamp(drift * 0.25, -0.08, 0.08));
+    const verdict = run.guide.step({ soloBeat, drift, requested: run.requested });
+    // Re-apply the conductor's last request: the walls move as the band drifts,
+    // even when the hand has stopped beating.
+    const requested = run.requested;
+    this.setParam('tempo', requested);
+    const governed = this.params.tempo;
+    const assist = run.guide.calibrating ? 'calibrate' : Math.abs(governed - requested) > 0.005 ? 'limit' : 'free';
+    this.store.setState({
+      cadenzaBeat: Math.round(soloBeat * 20) / 20,
+      cadenzaBandBeat: Math.round(bandBeat * 20) / 20,
+      cadenzaTargetBpm: Math.round(bpmAt(soloBeat)),
+      cadenzaRequestedBpm: Math.round(requested * PROJECT.bpm),
+      cadenzaLive: run.guide.scorer.score,
+      cadenzaAssist: assist,
+      ...(verdict ? { cadenzaVerdicts: [...run.guide.verdicts] } : {}),
+    });
+  }
+
+  finishCadenza() {
+    const run = this.cadenza;
+    this.cadenza = null;
+    this.engines.midi.cancelSolo({ silence: false });
+    run.guide.finish();
+    this.store.setState({
+      cadenzaPhase: 'done',
+      cadenzaAllowed: false,
+      cadenzaBeat: 32,
+      cadenzaAssist: 'free',
+      cadenzaVerdicts: [...run.guide.verdicts],
+      cadenzaResult: run.auto ? { demo: true } : {
+        ...run.guide.scorer.result(),
+        steady: run.guide.verdicts.filter(({ kind }) => kind === 'steady').length,
+      },
+    });
+    // The pianist rejoins the band on the next bar line.
+    this.scheduler.enqueue({ ruleId: 'cadenza-piano', quantize: 'bar', actions: [{ type: 'refreshBand' }] });
+  }
+
+  /** The performance stopped: an unfinished cadenza is lost; an armed one waits for the next start. */
+  abortCadenza() {
+    CADENZA_RULES.forEach((ruleId) => this.scheduler.cancel(ruleId));
+    this.cadenzaAt = null;
+    const interrupted = this.cadenza != null;
+    if (this.cadenza) this.engines.midi.cancelSolo();
+    this.cadenza = null;
+    if (this.band.scene === CADENZA_SCENE.id) {
+      this.band.scene = this.cadenzaReturn ?? SCENES[0].id;
+      this.applyBand();
+    }
+    this.cadenzaReturn = null;
+    if (interrupted) {
+      this.store.setState({ cadenzaPhase: 'off', cadenzaAllowed: false, cadenzaResult: null, cadenzaLive: null, audioNotice: '华彩被中断，没有评分' });
+    } else if (this.state.cadenzaPhase === 'armed') {
+      this.store.setState({ cadenzaBarsToGo: null });
+    }
   }
 
   // ── big band: starting on the conductor's beat ────────────────────────
@@ -439,6 +629,7 @@ export class ConductorSession {
         audioNotice: '',
         activeTrackIds: this.renderer.activeTrackIds(),
       });
+      if (this.isBand) this.queueCadenza();
     } catch (error) {
       console.error(error);
       this.transport.stop(this.renderer.now);
@@ -450,6 +641,8 @@ export class ConductorSession {
 
   stopPlayback(resetPosition = false) {
     this.cancelCutoff();
+    // Before the flush: a cadenza still waiting must not start now.
+    this.abortCadenza();
     const position = this.transport.stop(this.renderer.now, resetPosition);
     this.scheduler.flush();
     this.stopPlayheadLoop();
@@ -488,6 +681,7 @@ export class ConductorSession {
       if (time - this.playheadUiTick > PLAYHEAD_UI_INTERVAL_MS) {
         const position = this.transport.advance(this.renderer.now);
         this.store.setState({ playhead: clamp(position / this.transport.duration, 0, 1), ...this.barBeat(position) });
+        if (this.isBand) this.updateCadenza(this.renderer.now);
         this.playheadUiTick = time;
       }
       this.playheadFrame = requestAnimationFrame(frame);
@@ -559,7 +753,28 @@ export class ConductorSession {
 
   executeIntent(intent, when) {
     intent.actions.forEach((action) => {
+      // The cadenza, once begun, is played to the end: the soloist takes no
+      // cues, and the band neither changes chorus nor stops under it.
+      if (this.inCadenza) {
+        if ((action.type === 'setLevel' || action.type === 'releaseLevel') && action.track === SOLOIST) return;
+        if (action.type === 'setScene') return;
+        if (action.type === 'stopPlayback') {
+          this.store.setState({ audioNotice: '华彩进行中：要等华彩奏完才能收束' });
+          return;
+        }
+      }
       switch (action.type) {
+        case 'startCadenza':
+          this.beginCadenza(action.at, when);
+          break;
+        case 'endCadenza':
+          this.band.scene = this.cadenzaReturn ?? SCENES[0].id;
+          this.cadenzaReturn = null;
+          this.applyBand(when);
+          break;
+        case 'refreshBand':
+          this.applyBand(when);
+          break;
         case 'enableTrack':
           this.setTrackEnabled(action.track, true, when);
           break;
@@ -917,6 +1132,7 @@ export class ConductorSession {
       },
       renderer: this.renderer.debugSnapshot(),
       band: { ...this.band, levels: levelsOf(this.band) },
+      cadenza: this.cadenza && { ...this.cadenza, guide: undefined, score: this.cadenza.guide.scorer.score, verdicts: this.cadenza.guide.verdicts },
       pendingIntents: this.scheduler.pendingCount(),
       trackerBackend: this.tracker.backend,
     };
@@ -957,6 +1173,9 @@ export class ConductorSession {
     const { volume } = this.state;
     this.store.setState({ ...initialState(), volume });
     this.band = initialBand();
+    this.cadenza = null;
+    this.cadenzaAt = null;
+    this.cadenzaReturn = null;
     this.requestedTier = this.band.tier;
     this.params.energy = PARAMS.energy.initial;
     this.applyBand();

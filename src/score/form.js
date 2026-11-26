@@ -89,3 +89,18 @@ export const SHOUT_LINE = line([
 ]);
 
 export const BRIDGE_THEME = [...HEAD_QUESTION, ...TURN_ANSWER];
+
+/**
+ * The piano cadenza: one eight-bar chorus the band only pads under, while the
+ * pianist plays a written-out solo at a tempo of their own (score/cadenza.js).
+ * It starts from D like the choruses and turns around on A7alt, so the band
+ * can step out of either chorus into it and back. The harmony moves slowly to
+ * leave the soloist room.
+ */
+export const CADENZA_SCENE = {
+  id: 'C',
+  name: '华彩',
+  english: 'CADENZA',
+  key: '钢琴独奏',
+  bars: ['Dmaj9', 'Bm9', 'Gmaj7#11', 'F#m11 B13b9', 'Em9', 'A13', 'F#m11 B7alt', 'Em9 A7alt'],
+};

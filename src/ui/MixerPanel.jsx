@@ -1,6 +1,7 @@
 import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
 import { CONDUCTING, PROJECT } from '../config/project.js';
-import { SCENES } from '../score/form.js';
+import { CADENZA_SCENE, SCENES } from '../score/form.js';
+import { CadenzaPanel } from './CadenzaPanel.jsx';
 import { formatTime } from '../lib/math.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
@@ -27,6 +28,7 @@ const selectStandby = (state) => state.standby;
 const selectCountIn = (state) => state.countIn;
 const selectTakeRecording = (state) => state.takeRecording;
 const selectTakeSeconds = (state) => state.takeSeconds;
+const selectCadenzaPhase = (state) => state.cadenzaPhase;
 
 /** The changes of the chorus being played, with the bar the band is in. */
 function LeadSheet() {
@@ -36,7 +38,8 @@ function LeadSheet() {
   const bar = useSessionState(selectBar);
   const beat = useSessionState(selectBeat);
   const isPlaying = useSessionState(selectIsPlaying);
-  const current = SCENES.find(({ id }) => id === scene);
+  const cadenza = scene === CADENZA_SCENE.id;
+  const current = cadenza ? CADENZA_SCENE : SCENES.find(({ id }) => id === scene);
 
   return (
     <div className="lead-sheet" data-scene={scene}>
@@ -53,6 +56,12 @@ function LeadSheet() {
             <span>{item.name}<small>{item.id === pendingScene ? '下一乐句进入' : item.key}</small></span>
           </button>
         ))}
+        {cadenza && (
+          <div className="scene-tab is-current is-cadenza" aria-current="true">
+            <strong>{CADENZA_SCENE.id}</strong>
+            <span>{CADENZA_SCENE.name}<small>{CADENZA_SCENE.key} · 乐队铺底</small></span>
+          </div>
+        )}
       </div>
       <ol className="changes">
         {current.bars.map((chords, index) => {
@@ -77,6 +86,7 @@ function Passages({ section }) {
   const level = useSessionState(selectLevels)[section.id];
   const pending = useSessionState(selectPendingLevels)[section.id];
   const pinned = useSessionState(selectPins)[section.id] != null;
+  const soloing = useSessionState(selectCadenzaPhase) === 'playing' && section.id === 'piano';
   return (
     <>
       <ol className="passages">
@@ -97,10 +107,12 @@ function Passages({ section }) {
         ))}
       </ol>
       <div className="stand-foot">
-        {pinned
+        {soloing
+          ? <span className="is-soloing">华彩独奏中 · 不受手势控制</span>
+          : pinned
           ? <button type="button" className="release" onClick={() => session.releaseSection(section.id)}>指挥指定 · 交还乐队</button>
           : <span>跟随全队强度</span>}
-        {level === 0 && <em>{pending ? '即将进入' : '休止'}</em>}
+        {level === 0 && !soloing && <em>{pending ? '即将进入' : '休止'}</em>}
       </div>
     </>
   );
@@ -233,6 +245,8 @@ export function MixerPanel() {
       <EngineSwitch />
 
       {band && <LeadSheet />}
+
+      {band && <CadenzaPanel />}
 
       <div className={`track-grid ${band ? 'is-band' : ''}`}>
         {tracks.map((track) => {

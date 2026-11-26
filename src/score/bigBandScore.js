@@ -1,5 +1,5 @@
 import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, MAX_LEVEL } from '../config/bigBand.js';
-import { BARS_PER_CHORUS, BRIDGE_LINE, BRIDGE_THEME, HEAD_LINE, SCENES, SHOUT_LINE } from './form.js';
+import { BARS_PER_CHORUS, BRIDGE_LINE, BRIDGE_THEME, CADENZA_SCENE, HEAD_LINE, SCENES, SHOUT_LINE } from './form.js';
 import { closeVoicing, n, nearest, parseChord, voiceLead } from './harmony.js';
 
 export { n };
@@ -129,7 +129,7 @@ const harmonyOf = (scene) => {
   };
 };
 
-const HARMONY = new Map(SCENES.map((scene) => [scene.id, harmonyOf(scene)]));
+const HARMONY = new Map([...SCENES, CADENZA_SCENE].map((scene) => [scene.id, harmonyOf(scene)]));
 
 export const chordAt = (sceneId, beat) => HARMONY.get(sceneId).chordAt(beat);
 
@@ -393,11 +393,73 @@ const writePassage = (scene, section, level) => {
   }));
 };
 
-/** Every passage of every section in both choruses, sorted by time. */
-export const BAND_EVENTS = SCENES.flatMap((scene) =>
-  BIG_BAND_SECTIONS.flatMap((section) =>
-    Array.from({ length: MAX_LEVEL }, (_, index) => writePassage(scene, section, index + 1)).flat()))
-  .sort((a, b) => a.start - b.start);
+/**
+ * Under the piano cadenza the band only lays a carpet: three levels of it, so
+ * the conductor can still thin it out or fill it in, but nobody plays a tune.
+ * The piano has nothing here; the soloist is played separately, on a clock of
+ * its own (score/cadenza.js).
+ */
+const BACKING = {
+  saxes: [
+    (pen) => pen.pad(SAXES, [55, 72], 42),
+    (pen) => {
+      pen.pad(SAXES, [55, 72], 50);
+      pen.roots('bari', 43, 48);
+    },
+    (pen) => {
+      pen.pad(SAXES, [55, 72], 58);
+      pen.roots('bari', 43, 56);
+    },
+  ],
+  trumpets: [
+    () => {},
+    (pen) => pen.pad(TRUMPETS, [62, 77], 42),
+    (pen) => pen.pad(TRUMPETS, [62, 79], 52),
+  ],
+  trombones: [
+    (pen) => pen.pad(TROMBONES, [50, 66], 44),
+    (pen) => {
+      pen.pad(TROMBONES, [50, 66], 52);
+      pen.roots('bassTrombone', 40, 50);
+    },
+    (pen) => {
+      pen.pad(TROMBONES, [50, 68], 60);
+      pen.roots('bassTrombone', 40, 58);
+    },
+  ],
+  piano: [() => {}, () => {}, () => {}],
+  bass: [
+    (pen) => pen.roots('bass', 40, 56),
+    (pen) => bassLine(pen, { walking: false, level: 60 }),
+    (pen) => bassLine(pen, { walking: true, level: 68 }),
+  ],
+  drums: [
+    (pen) => drumTime(pen, { cymbal: DRUM.hatClosed, level: 28, comping: DRUM.sidestick, chatter: 0 }),
+    (pen) => drumTime(pen, { cymbal: DRUM.hatClosed, level: 38, comping: DRUM.sidestick, chatter: 0.2 }),
+    (pen) => drumTime(pen, { cymbal: DRUM.ride, level: 48, comping: DRUM.snare, chatter: 0.3 }),
+  ],
+};
+
+const writeBacking = (section, level) => {
+  const pen = passage(CADENZA_SCENE, 7000 + BIG_BAND_SECTIONS.indexOf(section) * 100 + level);
+  BACKING[section.id][level - 1](pen);
+  return monophonic(pen.events).map(({ articulation, ...event }) => ({
+    ...event,
+    channel: PARTS.get(event.part).channel,
+    sectionId: section.id,
+    variant: variantOf(CADENZA_SCENE.id, level),
+    ...(articulation ? { keyswitch: KEYSWITCH[articulation] } : {}),
+  }));
+};
+
+const LEVELS = Array.from({ length: MAX_LEVEL }, (_, index) => index + 1);
+
+/** Every passage of every section in both choruses and under the cadenza, sorted by time. */
+export const BAND_EVENTS = [
+  ...SCENES.flatMap((scene) => BIG_BAND_SECTIONS.flatMap((section) =>
+    LEVELS.flatMap((level) => writePassage(scene, section, level)))),
+  ...BIG_BAND_SECTIONS.flatMap((section) => LEVELS.flatMap((level) => writeBacking(section, level))),
+].sort((a, b) => a.start - b.start);
 
 export const passageEvents = (sceneId, sectionId, level) =>
   BAND_EVENTS.filter((event) => event.sectionId === sectionId && event.variant === variantOf(sceneId, level));

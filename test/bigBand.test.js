@@ -34,7 +34,8 @@ describe('big band material', () => {
       assert.ok(events.length >= 12, `${scene.id} ${section.id} ${level} has ${events.length} notes`);
       assert.equal(section.passages.length, MAX_LEVEL);
     }
-    assert.equal(BAND_EVENTS.length, everyPassage().reduce((sum, { events }) => sum + events.length, 0));
+    const backing = BAND_EVENTS.filter((event) => event.variant.startsWith('C:')).length;
+    assert.equal(BAND_EVENTS.length, everyPassage().reduce((sum, { events }) => sum + events.length, 0) + backing);
   });
 
   it('keeps every note inside its instrument and inside the chorus', () => {
