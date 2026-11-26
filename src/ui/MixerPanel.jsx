@@ -1,4 +1,4 @@
-import { Check, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
+import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
 import { CONDUCTING, PROJECT } from '../config/project.js';
 import { SCENES } from '../score/form.js';
 import { formatTime } from '../lib/math.js';
@@ -25,6 +25,8 @@ const selectBar = (state) => state.bar;
 const selectBeat = (state) => state.beat;
 const selectStandby = (state) => state.standby;
 const selectCountIn = (state) => state.countIn;
+const selectTakeRecording = (state) => state.takeRecording;
+const selectTakeSeconds = (state) => state.takeSeconds;
 
 /** The changes of the chorus being played, with the bar the band is in. */
 function LeadSheet() {
@@ -148,6 +150,48 @@ function EngineSwitch() {
   );
 }
 
+const stamp = () => {
+  const date = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+};
+
+/** Records the performance and hands it over as a file: WAV from the loops, MIDI from the big band. */
+function RecordButton({ band }) {
+  const session = useSession();
+  const recording = useSessionState(selectTakeRecording);
+  const seconds = useSessionState(selectTakeSeconds);
+
+  const toggle = async () => {
+    if (!recording) {
+      await session.startTake();
+      return;
+    }
+    const take = await session.stopTake();
+    if (!take) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(take.blob);
+    link.download = `模拟指挥-${stamp()}.${take.extension}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+  };
+
+  return (
+    <button
+      className={`record-button ${recording ? 'is-recording' : ''}`}
+      type="button"
+      onClick={toggle}
+      aria-pressed={recording}
+      title={band ? '把这次指挥录成 MIDI 文件：发给 Logic 的每条消息原样保存，拖回 Logic 模板即可重放' : '把这次指挥录成 WAV 音频：和你听到的完全一样'}
+    >
+      <Circle size={13} fill="currentColor" />
+      <span>{recording ? `停止并下载 ${formatTime(seconds)}` : band ? '录制 MIDI' : '录制 WAV'}</span>
+    </button>
+  );
+}
+
 export function MixerPanel() {
   const session = useSession();
   const band = useSessionState(selectEngine) === 'midi';
@@ -237,6 +281,7 @@ export function MixerPanel() {
           <button className="transport-button" type="button" onClick={() => session.stopPlayback(false)} aria-label="停止播放" title="停止播放">
             <Square size={16} fill="currentColor" />
           </button>
+          <RecordButton band={band} />
           {band && (
             <button
               className={`count-in-button ${standby ? 'is-armed' : ''}`}

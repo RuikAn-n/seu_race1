@@ -6,6 +6,9 @@ import { createSideStabiliser } from '../features/handSides.js';
 import { HandTracker } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
+import { startAudioRecording } from '../export/AudioRecorder.js';
+import { createMidiRecording } from '../export/midiRecording.js';
+import { encodeWav } from '../export/wav.js';
 import { MidiRenderer } from '../renderers/MidiRenderer.js';
 import { StemRenderer } from '../renderers/StemRenderer.js';
 import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
@@ -23,6 +26,8 @@ const TRAIL_LENGTH = 26;
 const SWING = 0.62;
 const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
+/** Longest take kept in memory (seconds). */
+const MAX_TAKE_SECONDS = 300;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
@@ -54,6 +59,9 @@ const initialState = () => ({
   standby: false,
   countIn: 0,
   recording: false,
+  // A take of the performance being recorded for download, and how long so far.
+  takeRecording: false,
+  takeSeconds: 0,
   // The beating hand fills so much of the picture that its strokes leave the frame.
   tooClose: false,
   tracks: TRACKS,
@@ -191,6 +199,10 @@ export class ConductorSession {
   /** 'stems' = bundled audio loops (works anywhere); 'midi' = big band via Web MIDI. */
   async setEngine(engine) {
     if (engine === this.state.engine || this.state.midiConnecting) return;
+    if (this.take) {
+      this.store.setState({ audioNotice: '正在录制，请先停止录制再切换音源' });
+      return;
+    }
 
     if (engine === 'midi') {
       this.store.setState({ midiConnecting: true, audioNotice: '' });
@@ -832,6 +844,67 @@ export class ConductorSession {
 
   // ── lifecycle & debug ─────────────────────────────────────────────────
 
+  // ── recording a take ──────────────────────────────────────────────────
+
+  /**
+   * Record what is played, to keep it: the audio loops as a WAV, sample for
+   * sample as heard; the big band as a MIDI file of every note it is sent.
+   */
+  async startTake() {
+    if (this.take || this.takeStarting) return;
+    this.takeStarting = true;
+    try {
+      if (this.isBand) {
+        const midi = this.engines.midi;
+        const startedAt = midi.now;
+        const recording = createMidiRecording({
+          startedAt,
+          maxSeconds: MAX_TAKE_SECONDS,
+          onLimit: () => this.store.setState({ audioNotice: `录音已满 ${MAX_TAKE_SECONDS / 60} 分钟，点「停止并下载」保存` }),
+        });
+        midi.tap = (bytes, time) => recording.add(bytes, time);
+        this.take = { kind: 'midi', recording, seconds: () => Math.min(midi.now - startedAt, MAX_TAKE_SECONDS) };
+      } else {
+        const stems = this.engines.stems;
+        await stems.ready();
+        const audio = await startAudioRecording(stems.master, {
+          maxSeconds: MAX_TAKE_SECONDS,
+          onLimit: () => this.store.setState({ audioNotice: `录音已满 ${MAX_TAKE_SECONDS / 60} 分钟，点「停止并下载」保存` }),
+        });
+        this.take = { kind: 'wav', audio, seconds: () => audio.seconds };
+      }
+      this.takeTimer = setInterval(() => {
+        if (this.take) this.store.setState({ takeSeconds: Math.floor(this.take.seconds()) });
+      }, 250);
+      this.store.setState({ takeRecording: true, takeSeconds: 0, audioNotice: '' });
+    } catch (error) {
+      console.error(error);
+      this.store.setState({ audioNotice: '无法开始录制' });
+    } finally {
+      this.takeStarting = false;
+    }
+  }
+
+  /** Stop recording. Resolves to { blob, extension } of the take, or null if nothing was recorded. */
+  async stopTake() {
+    const { take } = this;
+    if (!take) return null;
+    this.take = null;
+    clearInterval(this.takeTimer);
+    this.store.setState({ takeRecording: false, takeSeconds: 0 });
+    if (take.kind === 'midi') {
+      const midi = this.engines.midi;
+      midi.tap = null;
+      if (!take.recording.count) {
+        this.store.setState({ audioNotice: '录制期间乐队没有演奏，没有录到内容' });
+        return null;
+      }
+      return { blob: new Blob([take.recording.toFile(midi.now)], { type: 'audio/midi' }), extension: 'mid' };
+    }
+    const data = await take.audio.stop();
+    return { blob: new Blob([encodeWav(data)], { type: 'audio/wav' }), extension: 'wav' };
+  }
+
   debugSnapshot() {
     const now = this.renderer.now;
     return {
@@ -866,6 +939,12 @@ export class ConductorSession {
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
     this.cancelCutoff();
+    if (this.take) {
+      clearInterval(this.takeTimer);
+      this.engines.midi.tap = null;
+      void this.take.audio?.stop();
+      this.take = null;
+    }
     this.tracker.dispose();
     this.releaseStream();
     this.scheduler.dispose();
