@@ -1,6 +1,7 @@
 import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
 import { CONDUCTING, PROJECT } from '../config/project.js';
-import { CADENZA_SCENE, SCENES } from '../score/form.js';
+import { cadenzaById, cadenzaForScene } from '../score/cadenzas.js';
+import { SCENES } from '../score/form.js';
 import { CadenzaPanel } from './CadenzaPanel.jsx';
 import { formatTime } from '../lib/math.js';
 import { useSession, useSessionState } from './SessionContext.js';
@@ -29,6 +30,7 @@ const selectCountIn = (state) => state.countIn;
 const selectTakeRecording = (state) => state.takeRecording;
 const selectTakeSeconds = (state) => state.takeSeconds;
 const selectCadenzaPhase = (state) => state.cadenzaPhase;
+const selectCadenzaSoloist = (state) => state.cadenzaSoloist;
 
 /** The changes of the chorus being played, with the bar the band is in. */
 function LeadSheet() {
@@ -38,8 +40,8 @@ function LeadSheet() {
   const bar = useSessionState(selectBar);
   const beat = useSessionState(selectBeat);
   const isPlaying = useSessionState(selectIsPlaying);
-  const cadenza = scene === CADENZA_SCENE.id;
-  const current = cadenza ? CADENZA_SCENE : SCENES.find(({ id }) => id === scene);
+  const cadenza = cadenzaForScene(scene);
+  const current = cadenza ? cadenza.scene : SCENES.find(({ id }) => id === scene);
 
   return (
     <div className="lead-sheet" data-scene={scene}>
@@ -58,8 +60,8 @@ function LeadSheet() {
         ))}
         {cadenza && (
           <div className="scene-tab is-current is-cadenza" aria-current="true">
-            <strong>{CADENZA_SCENE.id}</strong>
-            <span>{CADENZA_SCENE.name}<small>{CADENZA_SCENE.key} · 乐队铺底</small></span>
+            <strong>{cadenza.scene.id}</strong>
+            <span>{cadenza.scene.name}<small>{cadenza.scene.key} · 乐队铺底</small></span>
           </div>
         )}
       </div>
@@ -86,7 +88,8 @@ function Passages({ section }) {
   const level = useSessionState(selectLevels)[section.id];
   const pending = useSessionState(selectPendingLevels)[section.id];
   const pinned = useSessionState(selectPins)[section.id] != null;
-  const soloing = useSessionState(selectCadenzaPhase) === 'playing' && section.id === 'piano';
+  const soloist = cadenzaById(useSessionState(selectCadenzaSoloist));
+  const soloing = useSessionState(selectCadenzaPhase) === 'playing' && section.id === soloist.sectionId;
   return (
     <>
       <ol className="passages">

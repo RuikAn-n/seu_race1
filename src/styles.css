@@ -252,6 +252,11 @@ input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius
 .cadenza-switch-label { display: grid; gap: 4px; }
 .cadenza-switch-label strong { font: 500 19px/1 var(--display); letter-spacing: .06em; }
 .cadenza-switch-label small { color: var(--brass); font: 600 9px/1 var(--label); letter-spacing: .26em; }
+.cadenza-soloist { display: inline-flex; border: 1px solid var(--brass-lo); }
+.cadenza-soloist button { min-height: 36px; padding: 0 14px; border: 0; background: transparent; color: var(--muted); font: 500 14px/1 var(--display); letter-spacing: .06em; cursor: pointer; transition: background .16s ease, color .16s ease; }
+.cadenza-soloist button + button { border-left: 1px solid var(--brass-lo); }
+.cadenza-soloist button.is-current { background: rgba(217,164,65,.22); color: var(--brass-hi); }
+.cadenza-soloist button:disabled { cursor: not-allowed; opacity: .6; }
 .cadenza-status { flex: 1; min-width: 240px; margin: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .cadenza-desk.is-armed .cadenza-status, .cadenza-desk.is-playing .cadenza-status { color: var(--brass-hi); }
 .cadenza-body { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; padding: 0 14px 14px; }

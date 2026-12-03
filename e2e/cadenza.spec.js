@@ -61,6 +61,47 @@ test('the piano cadenza comes in at the next chorus, shows its score, and plays 
   expect(band.scene).not.toBe('C');
 });
 
+const ALTO = 1;
+const altoOns = (page) => page.evaluate((channel) => window.__midiSent
+  .filter(({ bytes }) => (bytes[0] & 0xf0) === 0x90 && (bytes[0] & 15) + 1 === channel && bytes[1] >= 56).length, ALTO);
+
+test('the sax can take the cadenza instead: its own score, its own channel, and the saxes step out', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await expect(page.locator('.track-card')).toHaveCount(6);
+
+  await page.getByRole('radio', { name: '萨克斯' }).click();
+  await expect(page.getByRole('radio', { name: '萨克斯' })).toHaveAttribute('aria-checked', 'true');
+  const toggle = page.getByRole('switch', { name: /允许华彩/ });
+  await toggle.click();
+  await expect(page.locator('.cadenza-score[data-cadenza="sax"] svg')).toBeVisible();
+  for (const symbol of ['Em9', 'A13', 'B7alt']) await expect(page.locator('.cadenza-score')).toContainText(symbol);
+
+  await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.6, { force: true }));
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.cadenza-status')).toContainText('萨克斯起速 76 BPM');
+  await expect(page.locator('[data-cadenza-phase="playing"]')).toBeVisible({ timeout: 20_000 });
+  // Nobody can change the soloist mid-cadenza.
+  await expect(page.getByRole('radio', { name: '钢琴' })).toBeDisabled();
+  await expect(page.locator('.scene-tab.is-cadenza')).toContainText('萨克斯独奏');
+  const playing = await page.evaluate(() => window.__conductorDebug.snapshot());
+  expect(playing.band.scene).toBe('S');
+  expect(playing.cadenza.cadenza).toBe('sax');
+
+  // The alto plays its line, and cutting the saxes does not stop it.
+  await page.waitForTimeout(3000);
+  const early = await altoOns(page);
+  expect(early).toBeGreaterThan(0);
+  await page.evaluate(() => window.__conductorDebug.session.setSectionLevel('saxes', 0));
+  await page.waitForTimeout(2000);
+  expect(await altoOns(page)).toBeGreaterThan(early);
+
+  await expect(page.locator('.cadenza-result.is-demo')).toContainText('萨克斯', { timeout: 35_000 });
+  const band = await page.evaluate(() => window.__conductorDebug.snapshot().band);
+  expect(band.scene).not.toBe('S');
+});
+
 test('stopping during the wait keeps the cadenza armed, without starting it', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();

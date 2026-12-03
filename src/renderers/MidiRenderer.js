@@ -262,7 +262,7 @@ export class MidiRenderer {
   // ── soloist ───────────────────────────────────────────────────────────
 
   /**
-   * A soloist who does not follow the transport (the piano cadenza): its notes
+   * A soloist who does not follow the transport (a cadenza): its notes
    * are given in context seconds and are sent when they come into the
    * look-ahead, whatever tempo the band is at. While it plays, its channel is
    * kept out of the conductor's dynamics: no expression changes, no velocity
@@ -284,6 +284,8 @@ export class MidiRenderer {
     if (silence && this.solo.length) this.send([CONTROL_CHANGE | channel, CC_ALL_NOTES_OFF, 0], this.clock() + this.lookAhead + 0.02);
     this.solo = [];
     this.soloChannel = null;
+    // The soloist may have left the instrument on another articulation: the band sends its own again.
+    this.keyswitches.delete(channel);
     if (this.lastExpression >= 0) this.send([CONTROL_CHANGE | channel, CC_EXPRESSION, this.lastExpression], this.clock());
   }
 

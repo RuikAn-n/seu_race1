@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, MAX_LEVEL, TIERS, tierFor } from '../src/config/bigBand.js';
 import { BAND_EVENTS, CHORUS_BEATS, chordAt, n, passageEvents, renderArrangement } from '../src/score/bigBandScore.js';
-import { SCENES } from '../src/score/form.js';
+import { SCENES, isCadenzaScene } from '../src/score/form.js';
 import { closeVoicing, parseChord, voiceLead } from '../src/score/harmony.js';
 import { writeMidiFile } from '../src/score/smf.js';
 
@@ -34,7 +34,7 @@ describe('big band material', () => {
       assert.ok(events.length >= 12, `${scene.id} ${section.id} ${level} has ${events.length} notes`);
       assert.equal(section.passages.length, MAX_LEVEL);
     }
-    const backing = BAND_EVENTS.filter((event) => event.variant.startsWith('C:')).length;
+    const backing = BAND_EVENTS.filter((event) => isCadenzaScene(event.variant.split(':')[0])).length;
     assert.equal(BAND_EVENTS.length, everyPassage().reduce((sum, { events }) => sum + events.length, 0) + backing);
   });
 
