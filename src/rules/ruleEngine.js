@@ -36,7 +36,8 @@ import { clamp, lerp } from '../lib/math.js';
  *     quantize: 'bar',                 // 'now' | 'beat' | 'bar' | 'phrase' — applied by the scheduler
  *     actions: [{ type: 'enableTrack', track: 'piano' }],
  *       // big band: { type: 'setLevel', track, level }, { type: 'setScene', scene },
- *       //           { type: 'releaseAll' }, { type: 'stopPlayback' }
+ *       //           { type: 'releaseAll' }, { type: 'stopPlayback' },
+ *       //           { type: 'nextKey' }, { type: 'setKey', key }
  *   }
  *
  * ── conditions ─────────────────────────────────────────────────────────────
@@ -51,7 +52,7 @@ import { clamp, lerp } from '../lib/math.js';
  *   { all: [...] } / { any: [...] } / { not: {...} }
  */
 
-export const ACTION_TYPES = ['enableTrack', 'disableTrack', 'toggleTrack', 'setParam', 'setLevel', 'setScene', 'releaseAll', 'stopPlayback'];
+export const ACTION_TYPES = ['enableTrack', 'disableTrack', 'toggleTrack', 'setParam', 'setLevel', 'setScene', 'releaseAll', 'stopPlayback', 'nextKey', 'setKey'];
 export const QUANTIZE_UNITS = ['now', 'beat', 'bar', 'phrase'];
 const HANDS = ['left', 'right'];
 const COMPARATORS = ['gt', 'gte', 'lt', 'lte'];
@@ -135,6 +136,7 @@ export const validateRules = (rules, { params, tracks = [], vocabulary = DEFAULT
           fail(rule, 'setLevel needs a whole level of 0 or more');
         }
         if (action.type === 'setScene' && !action.scene) fail(rule, 'setScene needs a scene');
+        if (action.type === 'setKey' && !action.key) fail(rule, 'setKey needs a key');
         if ((action.type.endsWith('Track') || action.type === 'setLevel') && tracks.length && !tracks.includes(action.track)) {
           fail(rule, `unknown track "${action.track}"`);
         }

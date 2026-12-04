@@ -230,6 +230,16 @@ input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius
 .scene-tab.is-current small { color: var(--muted); }
 .scene-tab.is-pending { border: 1px dashed var(--brass-hi); }
 .scene-tab.is-pending small { color: var(--brass-hi); }
+.key-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.key-option { display: grid; gap: 4px; justify-items: start; padding: 6px 12px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; text-align: left; }
+.key-option strong { font: 500 20px/1 var(--display); }
+.key-option small { color: var(--faint); font: 600 10px/1 var(--label); letter-spacing: .1em; }
+.key-option:hover:not(:disabled) { border-color: var(--brass-lo); }
+.key-option.is-current { color: var(--text); border-color: var(--brass); background: rgba(217,164,65,.1); }
+.key-option.is-current strong { color: var(--brass-hi); }
+.key-option.is-pending { border: 1px dashed var(--brass-hi); }
+.key-option.is-pending small { color: var(--brass-hi); }
+.key-option:disabled { cursor: not-allowed; opacity: .5; }
 .changes { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #efe2c6; color: #2a1d12; border: 1px solid var(--brass-lo); }
 .changes li { position: relative; display: flex; align-items: center; justify-content: space-around; gap: 6px; min-height: 52px; padding: 14px 10px 6px; border-left: 1px solid rgba(42,29,18,.35); border-top: 1px solid rgba(42,29,18,.18); font: italic 500 clamp(14px, 1.45vw, 20px)/1 var(--display); }
 .changes li.starts-phrase { border-left: 3px double #2a1d12; }

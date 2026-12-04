@@ -1,6 +1,6 @@
 import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from '../config/project.js';
-import { BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
+import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
 import { HandTracker } from '../input/HandTracker.js';
@@ -15,7 +15,7 @@ import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
 import { Scheduler } from '../scheduler/Scheduler.js';
 import { BAND_EVENTS, CHORUS_BEATS, DRUM, variantOf } from '../score/bigBandScore.js';
-import { SCENES } from '../score/form.js';
+import { KEYS, SCENES, keyById, nextKey } from '../score/form.js';
 import { secondsPerBeat } from '../transport/musicalTime.js';
 import { Transport } from '../transport/Transport.js';
 import { CadenzaController, initialCadenzaState } from './CadenzaController.js';
@@ -33,7 +33,14 @@ const MAX_TAKE_SECONDS = 300;
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
 
-const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {} });
+const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {}, key: KEYS[0].id });
+const isKeyChange = (action) => action.type === 'setKey' || action.type === 'nextKey';
+/** The key the band will be in once the key changes still waiting have happened, or null if none wait. */
+const pendingKeyOf = (key, actions) => {
+  const changes = actions.filter(isKeyChange);
+  if (!changes.length) return null;
+  return changes.reduce((current, action) => (action.type === 'setKey' ? keyById(action.key).id : nextKey(current)), key);
+};
 const levelsOf = ({ tier, pins }) =>
   Object.fromEntries(SECTION_IDS.map((id) => [id, pins[id] ?? TIERS[tier].levels[id]]));
 
@@ -45,6 +52,8 @@ const initialState = () => ({
   pendingTier: null,
   scene: initialBand().scene,
   pendingScene: null,
+  key: initialBand().key,
+  pendingKey: null,
   levels: levelsOf(initialBand()),
   pendingLevels: {},
   pins: {},
@@ -147,6 +156,8 @@ export class ConductorSession {
         transport: this.transport,
         secondsPerBeat: SPB,
         loopSeconds: LOOP_BY_ENGINE.midi,
+        ranges: Object.fromEntries(BIG_BAND_PARTS.map(({ channel, range }) => [channel, range])),
+        unpitched: [DRUM_CHANNEL],
       }),
     };
     this.renderer.setVolume(this.params.volume);
@@ -304,7 +315,8 @@ export class ConductorSession {
       const variant = id === soloist ? null : variantOf(this.band.scene, levels[id]);
       this.engines.midi.setVariant(id, variant, when);
     });
-    this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene });
+    this.engines.midi.setTranspose(keyById(this.band.key).semitones, when);
+    this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene, key: this.band.key });
   }
 
   /** The whole band moves to `tier` on the next bar line. */
@@ -366,6 +378,23 @@ export class ConductorSession {
     if (!SCENES.some(({ id }) => id === scene) || this.cadenzas.active) return;
     this.scheduler.enqueue({ ruleId: `scene-${scene}`, quantize: 'phrase', actions: [{ type: 'setScene', scene }] });
     this.syncPendingRules();
+  }
+
+  /** Change key ('D' | 'Eb') at the next four-bar phrase. */
+  setKey(key) {
+    if (!KEYS.some(({ id }) => id === key) || this.cadenzas.active) return;
+    this.enqueue({ ruleId: `key-${key}`, quantize: 'phrase', actions: [{ type: 'setKey', key }] });
+    this.syncPendingRules();
+  }
+
+  /**
+   * Book an intent; a key change gets the drummer's fill into it, like a lift
+   * in tier, so the band hears it coming.
+   */
+  enqueue(intent) {
+    const arrival = this.scheduler.enqueue(intent);
+    if (arrival != null && intent.actions.some(isKeyChange) && !this.cadenzas.active) this.announceArrival(arrival, this.band.tier);
+    return arrival;
   }
 
   // ── big band: the cadenza (CadenzaController.js) ──────────────────────
@@ -635,6 +664,14 @@ export class ConductorSession {
           this.band.scene = action.scene;
           this.applyBand(when);
           break;
+        case 'setKey':
+          this.band.key = keyById(action.key).id;
+          this.applyBand(when);
+          break;
+        case 'nextKey':
+          this.band.key = nextKey(this.band.key);
+          this.applyBand(when);
+          break;
         case 'releaseAll':
           this.band.pins = {};
           this.applyBand(when);
@@ -672,6 +709,7 @@ export class ConductorSession {
       pendingRules: [...new Set(pending)].join(','),
       pendingTier: last('setTier')?.tier ?? null,
       pendingScene: last('setScene')?.scene ?? null,
+      pendingKey: pendingKeyOf(this.band.key, actions),
       ...(same ? {} : { pendingLevels }),
     });
   }
@@ -768,7 +806,7 @@ export class ConductorSession {
     this.drawOverlay(result.hands, frame);
     const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
-    intents.forEach((intent) => this.scheduler.enqueue(intent));
+    intents.forEach((intent) => this.enqueue(intent));
     if (intents.length) this.syncPendingRules();
     if (this.isBand && frame.events.pulse) this.handlePulse(frame);
 

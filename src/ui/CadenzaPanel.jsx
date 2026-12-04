@@ -3,6 +3,7 @@ import { Lock, Sparkles } from 'lucide-react';
 import { PROJECT } from '../config/project.js';
 import { CADENZA_BARS, CADENZA_BEATS, GUIDE } from '../score/cadenza.js';
 import { CADENZAS, cadenzaById } from '../score/cadenzas.js';
+import { keyById } from '../score/form.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
 const selectAllowed = (state) => state.cadenzaAllowed;
@@ -20,6 +21,7 @@ const selectVerdicts = (state) => state.cadenzaVerdicts;
 const selectAssist = (state) => state.cadenzaAssist;
 const selectRequested = (state) => state.cadenzaRequestedBpm;
 const selectSoloist = (state) => state.cadenzaSoloist;
+const selectKey = (state) => state.key;
 
 const SEGMENTS = CADENZA_BEATS / GUIDE.segmentBeats;
 const VERDICT_WORDS = { rush: '抢拍', drag: '拖拍', steady: '稳' };
@@ -51,8 +53,8 @@ const assistText = (kind, who) => ({
 /** Each cadenza's written part, made once. */
 const ABC = new Map(CADENZAS.map((cadenza) => [cadenza.id, cadenza.abc()]));
 
-/** The written cadenza (abcjs), with the bar the soloist is in lit. */
-function CadenzaScore({ cadenza, bar }) {
+/** The written cadenza (abcjs), in the band's key, with the bar the soloist is in lit. */
+function CadenzaScore({ cadenza, bar, semitones }) {
   const ref = useRef(null);
   const [ready, setReady] = useState(false);
 
@@ -63,6 +65,7 @@ function CadenzaScore({ cadenza, bar }) {
       if (cancelled || !ref.current) return;
       abcjs.renderAbc(ref.current, ABC.get(cadenza.id), {
         add_classes: true,
+        visualTranspose: semitones,
         responsive: 'resize',
         staffwidth: 960,
         paddingtop: 6,
@@ -76,7 +79,7 @@ function CadenzaScore({ cadenza, bar }) {
       cancelled = true;
       setReady(false);
     };
-  }, [cadenza]);
+  }, [cadenza, semitones]);
 
   useEffect(() => {
     const root = ref.current;
@@ -86,7 +89,7 @@ function CadenzaScore({ cadenza, bar }) {
     root.querySelectorAll(`.abcjs-mm${bar}`).forEach((element) => element.classList.add('is-now'));
   }, [bar, ready]);
 
-  return <div className="cadenza-score" ref={ref} role="img" aria-label={`${cadenza.who}华彩乐谱：八小节，标注和弦`} data-cadenza={cadenza.id} />;
+  return <div className="cadenza-score" ref={ref} role="img" aria-label={`${cadenza.who}华彩乐谱：八小节，标注和弦`} data-cadenza={cadenza.id} data-transpose={semitones} />;
 }
 
 /** Four beats of a bar, lit up to where `beat` is. */
@@ -211,6 +214,7 @@ export function CadenzaPanel() {
   const assist = useSessionState(selectAssist);
   const requested = useSessionState(selectRequested);
   const cadenza = cadenzaById(useSessionState(selectSoloist));
+  const key = keyById(useSessionState(selectKey));
   const { who } = cadenza;
   const startBpm = cadenza.rubato.tempoMap[0][1];
   const latest = verdicts.at(-1);
@@ -250,7 +254,7 @@ export function CadenzaPanel() {
 
       {open && (
         <div className="cadenza-body">
-          <CadenzaScore cadenza={cadenza} bar={playing ? Math.min(CADENZA_BARS - 1, Math.floor(beat / PROJECT.beatsPerBar)) : null} />
+          <CadenzaScore cadenza={cadenza} semitones={key.semitones} bar={playing ? Math.min(CADENZA_BARS - 1, Math.floor(beat / PROJECT.beatsPerBar)) : null} />
           <div className="cadenza-follow">
             <div className="cadenza-tempos">
               <div>

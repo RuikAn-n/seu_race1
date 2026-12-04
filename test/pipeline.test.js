@@ -284,6 +284,10 @@ describe('BAND_PRESET', () => {
       assert.deepEqual(holdBoth('open').map(({ actions }) => actions[0]), [{ type: 'releaseAll' }]);
     });
 
+    it('three fingers on both hands change key at the next phrase, and cue no section', () => {
+      assert.deepEqual(holdBoth('three').map(({ actions, quantize }) => [actions[0], quantize]), [[{ type: 'nextKey' }, 'phrase']]);
+    });
+
     it('both fists are the final cut-off', () => {
       assert.deepEqual(holdBoth('fist').map(({ actions, quantize }) => [actions[0].type, quantize]), [['stopPlayback', 'bar']]);
     });
