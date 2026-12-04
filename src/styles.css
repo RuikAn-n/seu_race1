@@ -230,6 +230,7 @@ input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius
 .scene-tab.is-current small { color: var(--muted); }
 .scene-tab.is-pending { border: 1px dashed var(--brass-hi); }
 .scene-tab.is-pending small { color: var(--brass-hi); }
+.stand-foot .is-guest { color: #ff8e76; }
 .key-picker { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .key-option { display: grid; gap: 4px; justify-items: start; padding: 6px 12px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; text-align: left; }
 .key-option strong { font: 500 20px/1 var(--display); }

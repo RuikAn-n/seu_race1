@@ -3,6 +3,7 @@ import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from
 import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
+import { createParticipants, guestLevelFor } from '../features/participants.js';
 import { HandTracker } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
@@ -33,7 +34,7 @@ const MAX_TAKE_SECONDS = 300;
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
 
-const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {}, key: KEYS[0].id });
+const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {}, key: KEYS[0].id, guest: null });
 const isKeyChange = (action) => action.type === 'setKey' || action.type === 'nextKey';
 /** The key the band will be in once the key changes still waiting have happened, or null if none wait. */
 const pendingKeyOf = (key, actions) => {
@@ -41,8 +42,18 @@ const pendingKeyOf = (key, actions) => {
   if (!changes.length) return null;
   return changes.reduce((current, action) => (action.type === 'setKey' ? keyById(action.key).id : nextKey(current)), key);
 };
-const levelsOf = ({ tier, pins }) =>
-  Object.fromEntries(SECTION_IDS.map((id) => [id, pins[id] ?? TIERS[tier].levels[id]]));
+/**
+ * A second player beside the conductor leads the horns: the three wind
+ * sections, whose passages give the band its counterlines. They come in on
+ * GUEST_JOIN_LEVEL, the answering riffs and counterlines, so a second person
+ * stepping up is heard at once as a second voice against the band.
+ */
+export const GUEST_SECTIONS = ['saxes', 'trumpets', 'trombones'];
+const GUEST_JOIN_LEVEL = 2;
+/** How long the guest's hand must stay at a new height before the horns follow. */
+const GUEST_HOLD_MS = 500;
+const levelsOf = ({ tier, pins, guest }) =>
+  Object.fromEntries(SECTION_IDS.map((id) => [id, guest && GUEST_SECTIONS.includes(id) ? guest.level : pins[id] ?? TIERS[tier].levels[id]]));
 
 const initialState = () => ({
   engine: 'stems',
@@ -54,6 +65,8 @@ const initialState = () => ({
   pendingScene: null,
   key: initialBand().key,
   pendingKey: null,
+  people: 1,
+  guest: null,
   levels: levelsOf(initialBand()),
   pendingLevels: {},
   pins: {},
@@ -175,6 +188,9 @@ export class ConductorSession {
     this.applyBand();
     this.features = createFeatureExtractor();
     this.sides = createSideStabiliser();
+    /** Who is in the picture: the conductor, and maybe a guest leading the horns. */
+    this.participants = createParticipants();
+    this.guestAsk = null;
     this.tracker = new HandTracker(HAND_TRACKING);
 
     this.stream = null;
@@ -316,7 +332,8 @@ export class ConductorSession {
       this.engines.midi.setVariant(id, variant, when);
     });
     this.engines.midi.setTranspose(keyById(this.band.key).semitones, when);
-    this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene, key: this.band.key });
+    const guest = this.band.guest && { ...this.band.guest, sections: GUEST_SECTIONS };
+    this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene, key: this.band.key, guest });
   }
 
   /** The whole band moves to `tier` on the next bar line. */
@@ -395,6 +412,41 @@ export class ConductorSession {
     const arrival = this.scheduler.enqueue(intent);
     if (arrival != null && intent.actions.some(isKeyChange) && !this.cadenzas.active) this.announceArrival(arrival, this.band.tier);
     return arrival;
+  }
+
+  // ── big band: a second player ──────────────────────────────────────────
+
+  /**
+   * The guest takes the horns on the next bar line when they step up, and
+   * gives them back when they leave. In between, the height of their highest
+   * hand picks the horns' passage (low 1, middle 2, high 3; a fist rests
+   * them), once it has stayed there a moment.
+   */
+  followGuest({ joined, left, guest }, time) {
+    if (joined) {
+      this.enqueue({ ruleId: 'guest-join', quantize: 'bar', actions: [{ type: 'guestJoin' }] });
+      this.guestAsk = { level: GUEST_JOIN_LEVEL, target: null };
+      this.syncPendingRules();
+    }
+    if (left) {
+      this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
+      this.guestAsk = null;
+      this.syncPendingRules();
+      return;
+    }
+    const ask = this.guestAsk;
+    if (!ask || !guest?.present) return;
+    const level = guestLevelFor(guest, ask.level);
+    if (level === ask.level) {
+      ask.target = null;
+    } else if (ask.target?.level !== level) {
+      ask.target = { level, since: time };
+    } else if (time - ask.target.since >= GUEST_HOLD_MS) {
+      ask.level = level;
+      ask.target = null;
+      this.enqueue({ ruleId: 'guest-level', quantize: level === 0 ? 'beat' : 'bar', actions: [{ type: 'guestLevel', level }] });
+      this.syncPendingRules();
+    }
   }
 
   // ── big band: the cadenza (CadenzaController.js) ──────────────────────
@@ -622,6 +674,11 @@ export class ConductorSession {
     intent.actions.forEach((action) => {
       // The cadenza, once begun, is played to the end.
       if (this.cadenzas.refuses(action)) return;
+      // The horns are the guest's while there is one: the conductor's cues for them wait.
+      if (this.band.guest && (action.type === 'setLevel' || action.type === 'releaseLevel') && GUEST_SECTIONS.includes(action.track)) {
+        this.store.setState({ audioNotice: '管乐三组现在由第二位指挥带领，等第二位指挥离开后再提示' });
+        return;
+      }
       switch (action.type) {
         case 'startCadenza':
           this.cadenzas.begin(action.at, when);
@@ -672,6 +729,18 @@ export class ConductorSession {
           this.band.key = nextKey(this.band.key);
           this.applyBand(when);
           break;
+        case 'guestJoin':
+          this.band.guest = { level: GUEST_JOIN_LEVEL };
+          this.applyBand(when);
+          break;
+        case 'guestLevel':
+          if (this.band.guest) this.band.guest = { level: action.level };
+          this.applyBand(when);
+          break;
+        case 'guestLeave':
+          this.band.guest = null;
+          this.applyBand(when);
+          break;
         case 'releaseAll':
           this.band.pins = {};
           this.applyBand(when);
@@ -703,6 +772,12 @@ export class ConductorSession {
     actions.forEach((action) => {
       if (action.type === 'setLevel') pendingLevels[action.track] = action.level;
       if (action.type === 'releaseLevel') pendingLevels[action.track] = TIERS[this.band.tier].levels[action.track];
+      if (action.type === 'guestJoin' || action.type === 'guestLevel') {
+        GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = action.level ?? GUEST_JOIN_LEVEL; });
+      }
+      if (action.type === 'guestLeave') {
+        GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = this.band.pins[id] ?? TIERS[this.band.tier].levels[id]; });
+      }
     });
     const same = JSON.stringify(pendingLevels) === JSON.stringify(this.state.pendingLevels);
     this.store.setState({
@@ -786,6 +861,10 @@ export class ConductorSession {
     });
     this.trail = [];
     this.sides.reset();
+    this.participants.reset();
+    if (this.band.guest || this.guestAsk) this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
+    this.guestAsk = null;
+    this.store.setState({ people: 1 });
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // Mid-performance the band keeps the tempo it was last given; a sudden jump
     // back to the written tempo would sound like a mistake.
@@ -799,11 +878,14 @@ export class ConductorSession {
   }
 
   handleHandFrame(raw) {
+    // Only the conductor's hands conduct; a guest beside them is followed apart.
+    const people = this.participants.update(raw);
     // The band is conducted with two hands doing different jobs, so which hand
     // is which must not flicker; the audio loops keep the tracker's own labels.
-    const result = this.isBand ? this.sides.update(raw) : raw;
+    const result = this.isBand ? this.sides.update(people.frame) : people.frame;
     const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
-    this.drawOverlay(result.hands, frame);
+    this.drawOverlay(result.hands, frame, people.guest?.hands ?? []);
+    if (this.isBand) this.followGuest(people, raw.timestamp);
     const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
     intents.forEach((intent) => this.enqueue(intent));
@@ -815,9 +897,10 @@ export class ConductorSession {
     const state = this.state;
     const update = {};
 
-    if (state.handState.left !== left || state.handState.right !== right || state.handState.count !== frame.count) {
-      update.handState = { left, right, count: frame.count };
+    if (state.handState.left !== left || state.handState.right !== right || state.handState.count !== raw.hands.length) {
+      update.handState = { left, right, count: raw.hands.length };
     }
+    if (state.people !== people.people) update.people = people.people;
     update.gestureLabel = gestureLabelFor(left, right, state.engine);
     update.leftZone = left ? frame.hands.left.zone : null;
     if (right && this.isBand) {
@@ -852,7 +935,7 @@ export class ConductorSession {
     this.store.setState(update);
   }
 
-  drawOverlay(hands, frame) {
+  drawOverlay(hands, frame, guestHands = []) {
     const canvas = this.canvas;
     const video = this.video;
     if (!canvas || !video) return;
@@ -872,6 +955,10 @@ export class ConductorSession {
       const color = side === 'right' ? '#f0b84d' : '#78d7c7';
       this.drawingUtils?.drawConnectors(landmarks, HandLandmarker.HAND_CONNECTIONS, { color, lineWidth: 3 });
       this.drawingUtils?.drawLandmarks(landmarks, { color: '#f9f7ef', fillColor: color, lineWidth: 1, radius: 4 });
+    });
+    guestHands.forEach(({ landmarks }) => {
+      this.drawingUtils?.drawConnectors(landmarks, HandLandmarker.HAND_CONNECTIONS, { color: '#ff8e76', lineWidth: 3 });
+      this.drawingUtils?.drawLandmarks(landmarks, { color: '#f9f7ef', fillColor: '#ff8e76', lineWidth: 1, radius: 4 });
     });
     if (context && this.isBand) this.drawConducting(context, frame, canvas.width, canvas.height);
   }
@@ -1040,6 +1127,8 @@ export class ConductorSession {
     this.store.setState({ ...initialState(), volume });
     this.band = initialBand();
     this.cadenzas.reset();
+    this.participants.reset();
+    this.guestAsk = null;
     this.requestedTier = this.band.tier;
     this.params.energy = PARAMS.energy.initial;
     this.applyBand();

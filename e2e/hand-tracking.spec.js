@@ -28,7 +28,8 @@ test('hand tracking runs in a Web Worker against a live camera stream', async ({
   await expect(page.locator('.readout-bottom-right .readout-label')).toContainText(/WORKER · \d+ MS/, {
     timeout: 15_000,
   });
-  await expect(page.locator('.readout-top-right strong')).toHaveText('0/2');
+  await expect(page.locator('.readout-top-right .readout-label')).toHaveText('HANDS 0/4');
+  await expect(page.locator('.readout-top-right strong')).toHaveText('0 人');
 
   await page.getByRole('button', { name: '关闭摄像头' }).click();
   await expect(page.locator('.connection-state')).toHaveText('摄像头未连接');
