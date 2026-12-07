@@ -117,3 +117,21 @@ export const SAX_CADENZA_SCENE = {
 export const CADENZA_SCENES = [PIANO_CADENZA_SCENE, SAX_CADENZA_SCENE];
 
 export const isCadenzaScene = (sceneId) => CADENZA_SCENES.some(({ id }) => id === sceneId);
+
+/**
+ * The keys the band can play in, changed on a four-bar phrase: the written D,
+ * and E♭ a half step up, the lift big band charts save for the last chorus.
+ * Every part moves together, the cadenza soloist included, and the chords on
+ * screen are respelled for the key. One half step is as far as it goes: the
+ * sax cadenza already climbs to the top of the alto (G5), and E♭ takes it to
+ * A♭5, the last note the part is written to.
+ */
+export const KEYS = [
+  { id: 'D', name: 'D', semitones: 0, label: '原调', flats: false },
+  { id: 'Eb', name: 'E♭', semitones: 1, label: '升半音', flats: true },
+];
+
+export const keyById = (id) => KEYS.find((key) => key.id === id) ?? KEYS[0];
+
+/** The key one lift up from `id`; from the highest, back to the written key. */
+export const nextKey = (id) => KEYS[(KEYS.indexOf(keyById(id)) + 1) % KEYS.length].id;

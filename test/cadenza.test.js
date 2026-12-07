@@ -271,3 +271,19 @@ describe('cadenza guide', () => {
     assert.deepEqual(guide.verdicts.map(({ kind }) => kind), ['rush', 'steady', 'drag', 'rush']);
   });
 });
+
+describe('cadenzas in another key', () => {
+  for (const cadenza of CADENZAS) {
+    it(`the ${cadenza.id} cadenza still fits its instrument a half step up`, () => {
+      const [low, high] = PLAYER[cadenza.id].range;
+      cadenza.perform(0).filter((note) => !note.keyswitch).forEach(({ note }) => {
+        assert.ok(note + 1 >= low && note + 1 <= high, `${note + 1} outside ${low}-${high}`);
+      });
+    });
+  }
+
+  it('the sax articulation key is marked, so the key change leaves it alone', () => {
+    const marked = SAX_CADENZA.perform(0).filter((note) => note.keyswitch);
+    assert.deepEqual(marked.map(({ note }) => note), [KEYSWITCH.expressive]);
+  });
+});

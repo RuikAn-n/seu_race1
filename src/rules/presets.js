@@ -119,6 +119,7 @@ export const CUE_PRESET = {
  * Both hands, held still in the same shape: a word to everyone.
  *   open     the band plays as one again (sections cued apart come back)
  *   one / two fingers   chorus A / chorus B, at the next four-bar phrase
+ *   three fingers   up a half step at the next phrase (again: back to the written key)
  *   fists    final cut-off at the end of the bar
  *
  * A cue is a deliberate act, so every one of them needs the hand to stop and
@@ -190,6 +191,7 @@ const ensembleRules = [
   ensemble('all-together', 'open', 'bar', { type: 'releaseAll' }, '双手张开：全体合奏'),
   ensemble('scene-A', 'point', 'phrase', { type: 'setScene', scene: 'A' }, '双手一指：转入 A 段'),
   ensemble('scene-B', 'two', 'phrase', { type: 'setScene', scene: 'B' }, '双手二指：转入 B 段'),
+  ensemble('key-up', 'three', 'phrase', { type: 'nextKey' }, '双手三指：转调（升半音，再做一次回原调）'),
   ensemble('cut-off', 'fist', 'bar', { type: 'stopPlayback' }, '双手握拳：全体收束'),
 ];
 

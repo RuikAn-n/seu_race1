@@ -3,7 +3,7 @@ import { clamp } from '../lib/math.js';
 import { CHORUS_BEATS } from '../score/bigBandScore.js';
 import { CADENZA_BEATS, createCadenzaGuide } from '../score/cadenza.js';
 import { CADENZAS, DEFAULT_CADENZA, cadenzaById } from '../score/cadenzas.js';
-import { SCENES, isCadenzaScene } from '../score/form.js';
+import { SCENES, isCadenzaScene, keyById } from '../score/form.js';
 import { secondsPerBeat } from '../transport/musicalTime.js';
 
 const SPB = secondsPerBeat(PROJECT.bpm);
@@ -147,7 +147,10 @@ export class CadenzaController {
     };
     session.band.scene = cadenza.scene.id;
     session.applyBand(when);
-    session.engines.midi.playSolo(cadenza.perform(when), cadenza.channel);
+    // The soloist plays in the band's key (its articulation key stays where it is).
+    const semitones = keyById(session.band.key).semitones;
+    const notes = cadenza.perform(when).map((note) => (note.keyswitch || !semitones ? note : { ...note, note: note.note + semitones }));
+    session.engines.midi.playSolo(notes, cadenza.channel);
     // The band plays one chorus under the soloist, then goes back to its tune.
     session.scheduler.enqueueAt(
       { ruleId: 'cadenza-end', actions: [{ type: 'endCadenza' }] },
@@ -271,6 +274,10 @@ export class CadenzaController {
     if (!this.active) return false;
     if ((action.type === 'setLevel' || action.type === 'releaseLevel') && action.track === this.lockedSection) return true;
     if (action.type === 'setScene') return true;
+    if (action.type === 'setKey' || action.type === 'nextKey') {
+      this.store.setState({ audioNotice: '华彩进行中：要等华彩奏完才能转调' });
+      return true;
+    }
     if (action.type === 'stopPlayback') {
       this.store.setState({ audioNotice: '华彩进行中：要等华彩奏完才能收束' });
       return true;

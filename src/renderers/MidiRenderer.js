@@ -46,6 +46,11 @@ const defaultTimers = () => {
  * so the conductor can re-orchestrate the band on a bar line. An event with a
  * `keyswitch` gets that articulation key sent just ahead of it whenever the
  * instrument is not already on it, whichever passage was playing before.
+ *
+ * The whole band can be moved to another key (setTranspose), on a bar line
+ * like a passage change: every pitched note is shifted, drums and articulation
+ * keys are not, and a note the shift takes out of its instrument's range drops
+ * or rises an octave back into it.
  */
 const KEYSWITCH_LEAD = 0.03;
 /** Expression a soloist plays at: a fixed level, loud enough to stand out over the band. */
@@ -63,6 +68,10 @@ export class MidiRenderer {
     requestAccess = () => navigator.requestMIDIAccess(),
     timers = null,
     clock = () => performance.now() / 1000,
+    /** 1-based channel -> [lowest, highest] note the instrument plays; a shifted note is folded back inside. */
+    ranges = {},
+    /** 1-based channels that are not pitched (drums): the key leaves them alone. */
+    unpitched = [],
   }) {
     this.sectionIds = new Set(sections.map((section) => section.id));
     this.table = events.map((event) => ({
@@ -77,6 +86,10 @@ export class MidiRenderer {
     }));
     this.variants = new Map(); // sectionId -> [{ from: absolute, variant }], oldest first
     this.keyswitches = new Map(); // channel -> articulation key last sent
+    this.shifts = [{ from: -Infinity, semitones: 0 }]; // the key, as [{ from: absolute, semitones }]
+    this.ranges = new Map(Object.entries(ranges).map(([channel, range]) => [Number(channel) - 1, range]));
+    this.unpitched = new Set(unpitched.map((channel) => channel - 1));
+    this.pitchedSections = new Set(this.table.filter(({ channel }) => !this.unpitched.has(channel)).map(({ sectionId }) => sectionId));
     this.oneShots = [];
     // A soloist playing on its own clock: notes in context time, not score time.
     this.solo = [];
@@ -212,6 +225,58 @@ export class MidiRenderer {
     this.variants.forEach((timeline) => {
       while (timeline.length > 1 && timeline[1].from <= horizon) timeline.shift();
     });
+    while (this.shifts.length > 1 && this.shifts[1].from <= horizon) this.shifts.shift();
+  }
+
+  // ── key ───────────────────────────────────────────────────────────────
+
+  /**
+   * From context time `when` on, every pitched note sounds `semitones` above
+   * where it is written. Notes held over the change are released on it, and
+   * notes the look-ahead already sent past it in the old key are sent again.
+   */
+  setTranspose(semitones, when = this.clock()) {
+    if (!this.transport.running || this.timer == null) {
+      this.shifts = [{ from: -Infinity, semitones }];
+      return;
+    }
+    const from = this.absoluteAt(when) - 1e-6;
+    while (this.shifts.length > 1 && this.shifts.at(-1).from >= from) this.shifts.pop();
+    if (this.shifts.at(-1).semitones === semitones) return;
+    this.shifts.push({ from, semitones });
+    const now = this.clock();
+    const resend = new Set();
+    this.sounding = this.sounding.filter((voice) => {
+      if (this.unpitched.has(voice.channel)) return true;
+      if (voice.onAbsolute < from) {
+        voice.offAbsolute = Math.min(voice.offAbsolute, from);
+        return true;
+      }
+      // Already on its way in the old key: take it back, it is played again below.
+      this.send([NOTE_OFF | voice.channel, voice.note, 0], Math.max(voice.onTime, now));
+      resend.add(voice.sectionId);
+      return false;
+    });
+    if (from < this.cursor) resend.forEach((sectionId) => this.emit(from, this.cursor, sectionId));
+  }
+
+  semitonesAt(absolute) {
+    for (let index = this.shifts.length - 1; index >= 0; index -= 1) {
+      if (this.shifts[index].from <= absolute) return this.shifts[index].semitones;
+    }
+    return this.shifts[0].semitones;
+  }
+
+  /** The note that sounds for written `note` on `channel` at `absolute`. */
+  pitchAt(channel, note, absolute) {
+    if (this.unpitched.has(channel)) return note;
+    const semitones = this.semitonesAt(absolute);
+    if (!semitones) return note;
+    let pitch = note + semitones;
+    const [low, high] = this.ranges.get(channel) ?? [0, 127];
+    while (pitch > high && pitch - 12 >= low) pitch -= 12;
+    while (pitch < low && pitch + 12 <= high) pitch += 12;
+    return clamp(pitch, 0, 127);
   }
 
   // ── passages ──────────────────────────────────────────────────────────
@@ -329,8 +394,9 @@ export class MidiRenderer {
     }
   }
 
-  play(channel, note, written, sectionId, onAbsolute, offAbsolute, now, keyswitch) {
+  play(channel, writtenNote, written, sectionId, onAbsolute, offAbsolute, now, keyswitch) {
     const onTime = this.transport.timeOfAbsolute(onAbsolute, now);
+    const note = this.pitchAt(channel, writtenNote, onAbsolute);
     if (keyswitch != null && this.keyswitches.get(channel) !== keyswitch) {
       this.keyswitches.set(channel, keyswitch);
       this.send([NOTE_ON | channel, keyswitch, 80], onTime - KEYSWITCH_LEAD);
@@ -359,7 +425,8 @@ export class MidiRenderer {
     this.oneShots = [];
     this.cancelSolo({ silence: false });
     this.keyswitches.clear();
-    // Whatever each section was set to stays set for the next start.
+    // Whatever each section was set to, and the key, stay set for the next start.
+    this.shifts = [{ from: -Infinity, semitones: this.shifts.at(-1).semitones }];
     this.variants.forEach((timeline, sectionId) =>
       this.variants.set(sectionId, timeline.slice(-1).map(({ variant }) => ({ from: -Infinity, variant }))));
   }
