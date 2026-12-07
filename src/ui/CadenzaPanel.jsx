@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Lock, Sparkles } from 'lucide-react';
 import { PROJECT } from '../config/project.js';
-import { CADENZA_BARS, CADENZA_BEATS, GUIDE, TEMPO_MAP, bpmAt, cadenzaAbc } from '../score/cadenza.js';
+import { CADENZA_BARS, CADENZA_BEATS, GUIDE } from '../score/cadenza.js';
+import { CADENZAS, cadenzaById } from '../score/cadenzas.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
 const selectAllowed = (state) => state.cadenzaAllowed;
@@ -18,6 +19,7 @@ const selectIsPlaying = (state) => state.isPlaying;
 const selectVerdicts = (state) => state.cadenzaVerdicts;
 const selectAssist = (state) => state.cadenzaAssist;
 const selectRequested = (state) => state.cadenzaRequestedBpm;
+const selectSoloist = (state) => state.cadenzaSoloist;
 
 const SEGMENTS = CADENZA_BEATS / GUIDE.segmentBeats;
 const VERDICT_WORDS = { rush: '抢拍', drag: '拖拍', steady: '稳' };
@@ -41,15 +43,16 @@ function Checkpoints({ verdicts, current }) {
   );
 }
 
-const ASSIST_TEXT = {
-  calibrate: '自动校准中 · 已把乐队拉回钢琴身边，重新计速',
-  limit: '护栏 · 乐队离钢琴太远，已被托住',
-};
+const assistText = (kind, who) => ({
+  calibrate: `自动校准中 · 已把乐队拉回${who}身边，重新计速`,
+  limit: `护栏 · 乐队离${who}太远，已被托住`,
+})[kind];
 
-const ABC = cadenzaAbc();
+/** Each cadenza's written part, made once. */
+const ABC = new Map(CADENZAS.map((cadenza) => [cadenza.id, cadenza.abc()]));
 
-/** The written cadenza on a grand staff (abcjs), with the bar the soloist is in lit. */
-function CadenzaScore({ bar }) {
+/** The written cadenza (abcjs), with the bar the soloist is in lit. */
+function CadenzaScore({ cadenza, bar }) {
   const ref = useRef(null);
   const [ready, setReady] = useState(false);
 
@@ -58,7 +61,7 @@ function CadenzaScore({ bar }) {
     // Loaded on demand: the score renderer is only needed once the cadenza is.
     import('abcjs').then(({ default: abcjs }) => {
       if (cancelled || !ref.current) return;
-      abcjs.renderAbc(ref.current, ABC, {
+      abcjs.renderAbc(ref.current, ABC.get(cadenza.id), {
         add_classes: true,
         responsive: 'resize',
         staffwidth: 960,
@@ -71,8 +74,9 @@ function CadenzaScore({ bar }) {
     }).catch((error) => console.error('[CadenzaScore] could not render the score', error));
     return () => {
       cancelled = true;
+      setReady(false);
     };
-  }, []);
+  }, [cadenza]);
 
   useEffect(() => {
     const root = ref.current;
@@ -82,7 +86,7 @@ function CadenzaScore({ bar }) {
     root.querySelectorAll(`.abcjs-mm${bar}`).forEach((element) => element.classList.add('is-now'));
   }, [bar, ready]);
 
-  return <div className="cadenza-score" ref={ref} role="img" aria-label="钢琴华彩乐谱：八小节，标注和弦" />;
+  return <div className="cadenza-score" ref={ref} role="img" aria-label={`${cadenza.who}华彩乐谱：八小节，标注和弦`} data-cadenza={cadenza.id} />;
 }
 
 /** Four beats of a bar, lit up to where `beat` is. */
@@ -104,24 +108,25 @@ function BeatRow({ label, beat, tone }) {
 
 const CURVE_WIDTH = 320;
 const CURVE_HEIGHT = 64;
-const BPM_RANGE = [60, 112];
+/** One scale for every cadenza, so their curves can be compared. */
+const BPM_RANGE = [56, 112];
 const curveX = (beat) => (beat / CADENZA_BEATS) * CURVE_WIDTH;
 const curveY = (bpm) => CURVE_HEIGHT - ((bpm - BPM_RANGE[0]) / (BPM_RANGE[1] - BPM_RANGE[0])) * CURVE_HEIGHT;
-const CURVE_PATH = TEMPO_MAP.map(([beat, bpm], index) => `${index ? 'L' : 'M'}${curveX(beat).toFixed(1)},${curveY(bpm).toFixed(1)}`).join(' ');
+const curvePath = ({ rubato }) => rubato.tempoMap.map(([beat, bpm], index) => `${index ? 'L' : 'M'}${curveX(beat).toFixed(1)},${curveY(bpm).toFixed(1)}`).join(' ');
 
 /** The soloist's tempo across the cadenza, where it is now, and where the band is. */
-function TempoCurve({ beat, bandBpm, playing }) {
+function TempoCurve({ cadenza, beat, bandBpm, playing }) {
   const x = curveX(Math.min(beat, CADENZA_BEATS));
   return (
     <svg className="tempo-curve" viewBox={`-6 -6 ${CURVE_WIDTH + 12} ${CURVE_HEIGHT + 12}`} role="img" aria-label="华彩预定速度曲线">
       {Array.from({ length: CADENZA_BARS + 1 }, (_, bar) => (
         <line key={bar} className="tempo-curve-bar" x1={curveX(bar * 4)} x2={curveX(bar * 4)} y1={0} y2={CURVE_HEIGHT} />
       ))}
-      <path className="tempo-curve-line" d={CURVE_PATH} />
+      <path className="tempo-curve-line" d={curvePath(cadenza)} />
       {playing && (
         <>
           <line className="tempo-curve-now" x1={x} x2={x} y1={0} y2={CURVE_HEIGHT} />
-          <circle className="tempo-curve-solo" cx={x} cy={curveY(bpmAt(beat))} r={5} />
+          <circle className="tempo-curve-solo" cx={x} cy={curveY(cadenza.rubato.bpmAt(beat))} r={5} />
           <circle className="tempo-curve-band" cx={x} cy={curveY(Math.max(BPM_RANGE[0], Math.min(BPM_RANGE[1], bandBpm)))} r={4} />
         </>
       )}
@@ -129,9 +134,9 @@ function TempoCurve({ beat, bandBpm, playing }) {
   );
 }
 
-const driftText = (drift) => {
+const driftText = (drift, who) => {
   const size = Math.abs(drift);
-  if (size < 0.15) return '和钢琴在一起';
+  if (size < 0.15) return `和${who}在一起`;
   const amount = size < 0.4 ? '一点' : size < 0.8 ? '半拍' : `${size.toFixed(1)} 拍`;
   return drift > 0 ? `乐队抢了${amount}` : `乐队拖了${amount}`;
 };
@@ -142,7 +147,7 @@ function Result({ result }) {
     return (
       <div className="cadenza-result is-demo">
         <strong>华彩奏完</strong>
-        <span>没有开摄像头，乐队自己跟着钢琴走，这一次不评分。开启摄像头后再试，就由你来带乐队。</span>
+        <span>没有开摄像头，乐队自己跟着{result.who}走，这一次不评分。开启摄像头后再试，就由你来带乐队。</span>
       </div>
     );
   }
@@ -163,10 +168,31 @@ function Result({ result }) {
   );
 }
 
+/** Who plays the cadenza: chosen before it starts, fixed while it plays. */
+function SoloistPicker({ current, disabled, onPick }) {
+  return (
+    <div className="cadenza-soloist" role="radiogroup" aria-label="华彩独奏">
+      {CADENZAS.map((cadenza) => (
+        <button
+          key={cadenza.id}
+          type="button"
+          role="radio"
+          aria-checked={cadenza.id === current}
+          className={cadenza.id === current ? 'is-current' : ''}
+          disabled={disabled}
+          onClick={() => onPick(cadenza.id)}
+        >
+          {cadenza.who}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The cadenza desk: the switch that allows it, then, once it is coming, the
- * written part with its bar lines and chords, the soloist's tempo, and how
- * far the band is from the soloist.
+ * The cadenza desk: the switch that allows it and who plays it, then, once it
+ * is coming, the written part with its bar lines and chords, the soloist's
+ * tempo, and how far the band is from the soloist.
  */
 export function CadenzaPanel() {
   const session = useSession();
@@ -184,6 +210,9 @@ export function CadenzaPanel() {
   const verdicts = useSessionState(selectVerdicts);
   const assist = useSessionState(selectAssist);
   const requested = useSessionState(selectRequested);
+  const cadenza = cadenzaById(useSessionState(selectSoloist));
+  const { who } = cadenza;
+  const startBpm = cadenza.rubato.tempoMap[0][1];
   const latest = verdicts.at(-1);
 
   const playing = phase === 'playing';
@@ -191,11 +220,11 @@ export function CadenzaPanel() {
   const open = phase !== 'off' || result != null;
 
   let status;
-  if (playing) status = auto ? '华彩进行中 · 没有摄像头，乐队自动跟随钢琴，不评分' : '华彩进行中 · 钢琴不听手势，奏完为止；打拍子让乐队跟上它';
+  if (playing) status = auto ? `华彩进行中 · 没有摄像头，乐队自动跟随${who}，不评分` : `华彩进行中 · ${who}不听手势，奏完为止；打拍子让乐队跟上它`;
   else if (phase === 'armed') status = isPlaying && barsToGo != null
-    ? `还有 ${barsToGo} 小节进入华彩 · 钢琴起速 ${TEMPO_MAP[0][1]} BPM，先把乐队的速度带过去`
+    ? `还有 ${barsToGo} 小节进入华彩 · ${who}起速 ${startBpm} BPM，先把乐队的速度带过去`
     : '开始演奏后，在下一个曲段开头进入华彩';
-  else status = '开启后，下一个曲段改为 8 小节钢琴华彩：乐队铺底，钢琴按自己的速度起伏，你要让乐队跟住它。';
+  else status = `开启后，下一个曲段改为 8 小节${who}华彩：乐队铺底，${who}按自己的速度起伏，你要让乐队跟住它。`;
 
   return (
     <div className={`cadenza-desk is-${phase}`} data-cadenza-phase={phase}>
@@ -211,21 +240,22 @@ export function CadenzaPanel() {
           <span className="cadenza-switch-track" aria-hidden="true"><span /></span>
           <span className="cadenza-switch-label">
             <strong>允许华彩</strong>
-            <small>PIANO CADENZA</small>
+            <small>{cadenza.english}</small>
           </span>
           {playing && <Lock size={14} aria-label="华彩进行中，不能关闭" />}
         </button>
+        <SoloistPicker current={cadenza.id} disabled={playing} onPick={(id) => session.setCadenzaSoloist(id)} />
         <p className="cadenza-status">{playing && <Sparkles size={14} />}{status}</p>
       </div>
 
       {open && (
         <div className="cadenza-body">
-          <CadenzaScore bar={playing ? Math.min(CADENZA_BARS - 1, Math.floor(beat / PROJECT.beatsPerBar)) : null} />
+          <CadenzaScore cadenza={cadenza} bar={playing ? Math.min(CADENZA_BARS - 1, Math.floor(beat / PROJECT.beatsPerBar)) : null} />
           <div className="cadenza-follow">
             <div className="cadenza-tempos">
               <div>
-                <span className="metric-label">钢琴速度</span>
-                <strong className="is-solo">{playing ? target : TEMPO_MAP[0][1]}</strong>
+                <span className="metric-label">{who}速度</span>
+                <strong className="is-solo">{playing ? target : startBpm}</strong>
                 <small>BPM · 预定</small>
               </div>
               <div>
@@ -234,12 +264,12 @@ export function CadenzaPanel() {
                 <small>{playing && !auto && assist !== 'free' && requested != null ? `BPM · 你打的 ${requested}` : 'BPM · 跟你的拍'}</small>
               </div>
             </div>
-            <TempoCurve beat={beat} bandBpm={bandBpm} playing={playing} />
+            <TempoCurve cadenza={cadenza} beat={beat} bandBpm={bandBpm} playing={playing} />
             <div className="cadenza-beats">
-              <BeatRow label="钢琴" tone="solo" beat={playing ? beat : null} />
+              <BeatRow label={who} tone="solo" beat={playing ? beat : null} />
               <BeatRow label="乐队" tone="band" beat={playing ? Math.max(0, bandBeat) : null} />
               <div className="cadenza-drift">
-                {playing ? driftText(bandBeat - beat) : '—'}
+                {playing ? driftText(bandBeat - beat, who) : '—'}
                 {playing && !auto && live != null && <span>默契 {live}</span>}
               </div>
             </div>
@@ -249,12 +279,12 @@ export function CadenzaPanel() {
               {playing && latest && (
                 // Re-mounted at each checkpoint, so the callout flashes once.
                 <div key={latest.segment} className={`checkpoint-callout is-${latest.kind}`} role="status">
-                  第 {latest.fromBar}–{latest.toBar} 小节：<strong>{latest.kind === 'steady' ? '跟住了钢琴' : `${VERDICT_WORDS[latest.kind]} ${Math.abs(latest.drift).toFixed(1)} 拍`}</strong>
+                  第 {latest.fromBar}–{latest.toBar} 小节：<strong>{latest.kind === 'steady' ? `跟住了${who}` : `${VERDICT_WORDS[latest.kind]} ${Math.abs(latest.drift).toFixed(1)} 拍`}</strong>
                   {latest.kind !== 'steady' && <span>已自动校准，重新计速</span>}
                 </div>
               )}
               <Checkpoints verdicts={verdicts} current={playing ? Math.floor(beat / GUIDE.segmentBeats) : -1} />
-              {playing && assist !== 'free' && <div className={`assist-note is-${assist}`}>{ASSIST_TEXT[assist]}</div>}
+              {playing && assist !== 'free' && <div className={`assist-note is-${assist}`}>{assistText(assist, who)}</div>}
             </div>
           )}
           <Result result={phase === 'done' ? result : null} />
