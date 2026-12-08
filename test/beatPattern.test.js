@@ -232,6 +232,17 @@ describe('hand sides', () => {
     assert.equal(sidesOf(out), 'right');
   });
 
+  it('keeps the right hand through a crossing and consecutive wrong labels', () => {
+    const sides = createSideStabiliser();
+    sides.update({ timestamp: 0, hands: [hand('left', 0.2), hand('right', 0.8)] });
+    sides.update({ timestamp: 33, hands: [hand('left', 0.4), hand('right', 0.6)] });
+    const crossed = sides.update({ timestamp: 66, hands: [hand('left', 0.4), hand('right', 0.6)] });
+    assert.equal(crossed.hands.find(({ side }) => side === 'right').landmarks[0].x, hand('right', 0.4).landmarks[0].x);
+    let lone;
+    for (let i = 3; i < 25; i += 1) lone = sides.update({ timestamp: i * 33, hands: [hand('left', 0.35)] });
+    assert.equal(sidesOf(lone), 'right');
+  });
+
   it('a lone hand with no history takes the tracker\'s label, wherever it is', () => {
     const sides = createSideStabiliser();
     // The left hand reaching across to the horns after the right hand has dropped.

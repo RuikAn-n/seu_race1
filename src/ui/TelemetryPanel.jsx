@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import { PARAMS, PROJECT } from '../config/project.js';
+import { referenceSwingPosition, SWING_BEAT_MS } from '../features/referenceSwing.js';
 import { TIERS } from '../config/bigBand.js';
 import { clamp } from '../lib/math.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
@@ -9,7 +11,6 @@ const selectEngine = (state) => state.engine;
 const selectGestureLabel = (state) => state.gestureLabel;
 const selectTempo = (state) => state.tempo;
 const selectVolume = (state) => state.volume;
-const selectRightSpeed = (state) => state.rightSpeed;
 const selectLeftHeight = (state) => state.leftHeight;
 const selectPresetLabel = (state) => state.presetLabel;
 const selectActiveRules = (state) => state.activeRules;
@@ -28,6 +29,39 @@ const selectEnergy = (state) => state.energy;
 const selectTier = (state) => state.tier;
 const selectPendingTier = (state) => state.pendingTier;
 const selectPendingLevels = (state) => state.pendingLevels;
+const selectCameraReady = (state) => state.cameraState === 'ready';
+
+function ReferenceMetronome() {
+  const ball = useRef(null);
+
+  useEffect(() => {
+    const element = ball.current;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    let frame;
+    const draw = (timestamp) => {
+      const position = reducedMotion.matches
+        ? Math.round(timestamp / SWING_BEAT_MS) % 2
+        : referenceSwingPosition(timestamp);
+      element.style.left = `${position * 100}%`;
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  return (
+    <div className="reference-metronome" role="group" aria-label="参考节拍器">
+      <div className="reference-metronome-label">
+        <span className="metric-label">参考节拍</span>
+        <strong>{PROJECT.bpm} BPM</strong>
+      </div>
+      <div className="reference-metronome-track" aria-hidden="true">
+        <span ref={ball} className="reference-metronome-ball" />
+      </div>
+      <div className="tempo-note">开启摄像头后，右手左右摆动即播放。接近参考节奏时使用 90 BPM；停住或出画超过 0.3 秒即暂停。</div>
+    </div>
+  );
+}
 
 /** The 4/4 figure as the conductor draws it; the node of the beat just given lights up. */
 const FIGURE = [
@@ -45,16 +79,17 @@ function BeatFigure() {
   const beat = useSessionState(selectBeat);
   const bar = useSessionState(selectBar);
   const isPlaying = useSessionState(selectIsPlaying);
+  const cameraReady = useSessionState(selectCameraReady);
 
   const reading = conductedBeat
     ? `认出第 ${conductedBeat} 拍`
     : beatBpm
-      ? '有拍点，尚未认出拍型'
-      : '等待右手打拍';
+      ? '已识别右手节拍'
+      : '等待右手左右摆动';
 
   return (
     <div className="beat-block" data-conducted-beat={conductedBeat ?? ''}>
-      <svg className="beat-figure" viewBox="0 0 122 100" role="img" aria-label={`四拍拍型，${reading}`}>
+      {!cameraReady && <svg className="beat-figure" viewBox="0 0 122 100" role="img" aria-label={`四拍拍型，${reading}`}>
         <path className="figure-path" d="M60 6 L60 86 Q44 44 18 66 Q60 22 104 66 Q100 34 76 42 Q60 34 60 6" />
         {FIGURE.map((node) => (
           <g key={`${node.beat}-${conductedBeat === node.beat ? pulseCount : 0}`} className={`figure-node ${conductedBeat === node.beat ? 'is-lit' : ''}`}>
@@ -62,12 +97,12 @@ function BeatFigure() {
             <text x={node.x} y={node.y + 3.5}>{node.beat}</text>
           </g>
         ))}
-      </svg>
+      </svg>}
       <div className="beat-reading">
         <div className="metric-label">YOUR BEAT · 你的拍子</div>
         <strong key={pulseCount} className={pulseCount ? 'pulse-flash' : ''}>{beatBpm ? `${beatBpm} BPM` : '-- BPM'}</strong>
         <span>{reading}</span>
-        <span>拍幅 {beatSize == null ? '--' : `${Math.round(beatSize * 100)}%`}</span>
+        {!cameraReady && <span>拍幅 {beatSize == null ? '--' : `${Math.round(beatSize * 100)}%`}</span>}
         <div className="metric-label band-count-label">THE BAND · 乐队</div>
         <div className="band-count" aria-label={`乐队在第 ${bar + 1} 小节第 ${beat + 1} 拍`}>
           <em>{bar + 1}</em>
@@ -128,7 +163,7 @@ function BandDesk() {
 }
 
 function StemsDesk() {
-  const rightSpeed = useSessionState(selectRightSpeed);
+  const beatBpm = useSessionState(selectBeatBpm);
   const leftHeight = useSessionState(selectLeftHeight);
   const leftPose = useSessionState(selectLeftPose);
   const activeRules = useSessionState(selectActiveRules).split(',');
@@ -137,7 +172,10 @@ function StemsDesk() {
   return (
     <>
       <div className="meter-stack">
-        <MeterRow label="右手 · 运动速度" value={rightSpeed} valueText={`${Math.round(rightSpeed * 100)}%`} tone="amber" />
+        <div className="pose-row">
+          <span>右手 · 摆动节拍</span>
+          <strong>{beatBpm ? `${beatBpm} BPM` : '等待摆动'}</strong>
+        </div>
         <MeterRow label="左手 · 高度音量" value={leftHeight} valueText={`${Math.round(leftHeight * 100)}%`} tone="teal" />
         <div className="pose-row" data-left-pose={leftPose}>
           <span>左手 · 当前识别</span>
@@ -145,7 +183,7 @@ function StemsDesk() {
         </div>
       </div>
       <div className="gesture-rules" data-preset={preset.id}>
-        {preset.rules.filter((rule) => rule.ui).map((rule, index) => {
+        {preset.rules.filter((rule) => rule.ui && rule.target !== 'tempo').map((rule, index) => {
           const isPending = pendingRules.includes(rule.id);
           return (
             <div
@@ -191,8 +229,10 @@ export function TelemetryPanel() {
       <div className="tempo-display">
         <div className="metric-label">TEMPO</div>
         <div className="tempo-number">{Math.round(PROJECT.bpm * tempo)}<span>BPM</span></div>
-        <div className="tempo-note">基准 {PROJECT.bpm} BPM · {tempo.toFixed(2)}×</div>
+        <div className="tempo-note">乐曲速度 · {tempo.toFixed(2)}×</div>
       </div>
+
+      <ReferenceMetronome />
 
       {band ? <BandDesk /> : <StemsDesk />}
 

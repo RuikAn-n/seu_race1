@@ -12,6 +12,7 @@ const selectModelState = (state) => state.modelState;
 const selectHandCount = (state) => state.handState.count;
 const selectBackend = (state) => state.trackerBackend;
 const selectInferenceMs = (state) => state.inferenceMs;
+const selectSwapHandLabels = (state) => state.swapHandLabels;
 const selectBeatBpm = (state) => state.beatBpm;
 const selectEngine = (state) => state.engine;
 const selectLevels = (state) => state.levels;
@@ -28,7 +29,7 @@ const BAND_RULES = new Map(PRESET_BY_ENGINE.midi.rules.map((rule) => [rule.id, r
 
 /** The whole vocabulary, in the order a conductor reaches for it. */
 const LEGEND = [
-  ['右手', '按拍型打拍', '速度跟拍点，拍幅定力度'],
+  ['右手', '跟着小球左右摆动', '摆动快慢决定速度'],
   ['左手 张开', '抬高 / 放低', '全体更激昂 / 更安静'],
   ['左手 一二三指', '停在某一组上', '该组奏第 1 / 2 / 3 乐段'],
   ['左手 握拳', '停在某一组上', '该组下一拍收住'],
@@ -105,6 +106,7 @@ export function CameraPanel() {
   const handCount = useSessionState(selectHandCount);
   const backend = useSessionState(selectBackend);
   const inferenceMs = useSessionState(selectInferenceMs);
+  const swapped = useSessionState(selectSwapHandLabels);
   const beatBpm = useSessionState(selectBeatBpm);
   const band = useSessionState(selectEngine) === 'midi';
   const recording = useSessionState(selectRecording);
@@ -177,6 +179,12 @@ export function CameraPanel() {
           {cameraState === 'ready' ? <CameraOff size={16} /> : <Camera size={16} />}
           {cameraState === 'loading' ? '正在连接…' : cameraState === 'ready' ? '关闭摄像头' : '启动摄像头'}
         </button>
+        {cameraState === 'ready' && (
+          <button className="ghost-button" type="button" aria-pressed={swapped} onClick={() => session.swapHands()}
+            title="单独举右手，若显示青色就点击交换。校准会保存在当前浏览器。">
+            交换左右手
+          </button>
+        )}
         {cameraState === 'ready' && (
           <button className={`ghost-button ${recording ? 'is-active' : ''}`} type="button" onClick={toggleRecording} title="把识别到的手部轨迹存成文件，用来按你的真实动作调校识别">
             {recording ? '停止并保存' : '录制手势数据'}

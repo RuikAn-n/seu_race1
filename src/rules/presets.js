@@ -1,4 +1,10 @@
 import { BIG_BAND_SECTIONS } from '../config/bigBand.js';
+import { PARAMS, PROJECT } from '../config/project.js';
+
+const BEAT_TEMPO_MAP = {
+  inRange: [PROJECT.bpm * PARAMS.tempo.min, PROJECT.bpm * PARAMS.tempo.max],
+  outRange: [PARAMS.tempo.min, PARAMS.tempo.max],
+};
 
 /**
  * Rule presets. `DEFAULT_PRESET` reproduces the original hard-coded mapping
@@ -39,7 +45,7 @@ const RIGHT_HAND_BEAT_TEMPO = {
   priority: 10,
   when: { all: [{ hand: 'right' }, { feature: 'beatBpm', gt: 0 }] },
   input: 'beatBpm',
-  map: { inRange: [64.8, 145.8], outRange: [0.72, 1.62] },
+  map: BEAT_TEMPO_MAP,
   smoothing: 0.12,
   ui: { text: '右手稳定打拍后，速度跟随拍点间隔', chip: 'BEAT', tone: 'amber' },
 };
@@ -203,7 +209,7 @@ export const BAND_PRESET = {
       target: 'tempo',
       when: { all: [{ hand: 'right' }, { feature: 'pulseBpm', gt: 0 }] },
       input: 'pulseBpm',
-      map: { inRange: [64.8, 145.8], outRange: [0.72, 1.62] },
+      map: BEAT_TEMPO_MAP,
       smoothing: 0.14,
       ui: { text: '右手打拍：速度跟随拍点' },
     },

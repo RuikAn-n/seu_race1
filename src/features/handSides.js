@@ -8,7 +8,8 @@
  *
  * Hands do not swap places between two frames, so identity is kept by where
  * the hands are instead:
- *   two hands   the one further left in the mirrored picture is the left hand
+ *   two hands   match previous tracks; initialise from camera labels when
+ *               they disagree with each other, otherwise use screen position
  *   one hand    it is whichever hand was last seen where it is now. A hand
  *               with no such history takes the tracker's label, and keeps
  *               it through later flips; only if the tracker goes on
@@ -44,22 +45,38 @@ export const createSideStabiliser = () => {
     const { timestamp } = frame;
     const seen = frame.hands.map((hand) => ({ hand, at: palm(hand.landmarks) }));
     const recent = (side) => (last[side] && timestamp - last[side].time <= MEMORY_MS ? last[side] : null);
+    const trackDistance = (side, at) => {
+      const track = recent(side);
+      if (!track) return Infinity;
+      const dt = Math.min(65, timestamp - track.time);
+      return distance(at, { x: track.x + track.vx * dt, y: track.y + track.vy * dt });
+    };
     let assigned = [];
 
     if (seen.length >= 2) {
       // More than two detections are the same hand seen twice; keep the outer two.
       const ordered = [...seen].sort((a, b) => a.at.x - b.at.x);
-      assigned = [['left', ordered[0]], ['right', ordered.at(-1)]];
+      const [a, b] = [ordered[0], ordered.at(-1)];
+      const normal = [trackDistance('left', a.at), trackDistance('right', b.at)];
+      const crossed = [trackDistance('left', b.at), trackDistance('right', a.at)];
+      const cost = (distances) => distances.reduce((sum, value) => sum + Math.min(REACH, value), 0);
+      const noHistory = !recent('left') && !recent('right');
+      const reverse = noHistory && a.hand.side !== b.hand.side
+        ? a.hand.side === 'right'
+        : cost(crossed) + 0.01 < cost(normal);
+      assigned = reverse
+        ? [['left', b], ['right', a]]
+        : [['left', a], ['right', b]];
       agreement = { left: 0.6, right: 0.6 };
     } else if (seen.length === 1) {
       const [only] = seen;
-      const toLeft = recent('left') ? distance(only.at, recent('left')) : Infinity;
-      const toRight = recent('right') ? distance(only.at, recent('right')) : Infinity;
+      const toLeft = trackDistance('left', only.at);
+      const toRight = trackDistance('right', only.at);
       let side;
       if (Math.min(toLeft, toRight) <= REACH) {
         side = toLeft <= toRight ? 'left' : 'right';
         agreement[side] += ((only.hand.side === side ? 1 : 0) - agreement[side]) * 0.04;
-        if (agreement[side] < MIN_AGREEMENT) {
+        if (!recent(side).paired && agreement[side] < MIN_AGREEMENT) {
           last[side] = null;
           side = other(side);
           agreement[side] = 0.6;
@@ -72,7 +89,16 @@ export const createSideStabiliser = () => {
     }
 
     assigned.forEach(([side, { at }]) => {
-      last[side] = { ...at, time: timestamp };
+      const previous = recent(side);
+      const dt = previous ? timestamp - previous.time : 0;
+      const moving = dt > 0 && dt <= 120 && distance(at, previous) <= REACH;
+      last[side] = {
+        ...at,
+        time: timestamp,
+        vx: moving ? (at.x - previous.x) / dt : 0,
+        vy: moving ? (at.y - previous.y) / dt : 0,
+        paired: assigned.length === 2 || previous?.paired === true,
+      };
     });
     return { ...frame, hands: assigned.map(([side, { hand }]) => ({ ...hand, side })) };
   };

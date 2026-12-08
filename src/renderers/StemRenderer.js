@@ -1,9 +1,22 @@
 import { SoundTouchNode } from '@soundtouchjs/audio-worklet';
-import soundTouchProcessorUrl from '@soundtouchjs/audio-worklet/processor?url';
+import soundTouchProcessorUrl from './bufferedSoundTouch.worklet.js?worker&url';
 import { clamp, wrapTime } from '../lib/math.js';
+import { rateAt } from '../transport/tempoRamp.js';
 
 const FADE_SECONDS = 0.012;
 const PARAM_TIME_CONSTANT = 0.015;
+
+function scheduleRate(param, tempo, at, ramp) {
+  param.cancelScheduledValues(at);
+  if (!ramp || at >= ramp.end) {
+    param.setValueAtTime(tempo, at);
+    return;
+  }
+  param.setValueAtTime(rateAt(ramp, at), at);
+  for (const point of ramp.points) {
+    if (point.time > at) param.linearRampToValueAtTime(point.rate, point.time);
+  }
+}
 
 /**
  * Renders pre-recorded loop stems.
@@ -115,7 +128,7 @@ export class StemRenderer {
   }
 
   /** Start `trackId` so that at context time `when` it plays score position `position`. */
-  start(trackId, position, when) {
+  start(trackId, position, when, ramp = null) {
     const context = this.context;
     const buffer = this.buffers.get(trackId);
     const track = this.tracks.get(trackId);
@@ -133,7 +146,8 @@ export class StemRenderer {
     source.loop = true;
     source.loopStart = 0;
     source.loopEnd = loopEnd;
-    source.playbackRate.setValueAtTime(this.tempo, startAt);
+    scheduleRate(source.playbackRate, this.tempo, startAt, ramp);
+    if (this.sources.size === 0) scheduleRate(this.soundTouch.playbackRate, this.tempo, startAt, ramp);
     gain.gain.setValueAtTime(0, startAt);
     gain.gain.linearRampToValueAtTime(this.targetGain(track), startAt + FADE_SECONDS);
 
@@ -178,13 +192,14 @@ export class StemRenderer {
     [...this.sources.keys()].forEach((trackId) => this.stop(trackId, options));
   }
 
-  setTempo(tempo) {
+  setTempo(tempo, ramp = null) {
+    if (tempo === this.tempo) return;
     this.tempo = tempo;
     const context = this.context;
     if (!context) return;
     const now = context.currentTime;
-    this.sources.forEach(({ source }) => source.playbackRate.setTargetAtTime(tempo, now, PARAM_TIME_CONSTANT));
-    this.soundTouch?.playbackRate.setTargetAtTime(tempo, now, PARAM_TIME_CONSTANT);
+    this.sources.forEach(({ source, startAt }) => scheduleRate(source.playbackRate, tempo, Math.max(now, startAt), ramp));
+    if (this.soundTouch) scheduleRate(this.soundTouch.playbackRate, tempo, now, ramp);
   }
 
   setVolume(volume) {

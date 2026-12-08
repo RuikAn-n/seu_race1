@@ -305,7 +305,7 @@ export function MixerPanel() {
               type="button"
               onClick={() => session.armCountIn()}
               aria-pressed={standby}
-              title="右手打一小节预备拍，乐队在下一个强拍按你的速度进入"
+              title="右手跟着小球左右摆动，乐队在预备拍后进入"
             >
               <Hand size={16} />
               <span>{standby ? `预备拍 ${Math.min(countIn, CONDUCTING.countInBeats)} / ${CONDUCTING.countInBeats}` : '跟我起拍'}</span>

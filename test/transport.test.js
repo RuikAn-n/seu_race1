@@ -69,6 +69,31 @@ describe('Transport', () => {
     close(transport.absolute, 7);
   });
 
+  it('aligns joins and scheduled beats with a tempo ramp, including an interrupted ramp', () => {
+    const transport = new Transport(PROJECT, LOOP_SECONDS);
+    transport.start(0, 0);
+    transport.setTempo(1.4, 2, 0.1);
+    close(transport.tempoAt(2.05), 1.2);
+    close(transport.positionAt(2.05, 2), 2.053828125);
+    close(transport.timeOfAbsolute(2.053828125, 2), 2.05);
+    transport.setTempo(0.8, 2.05, 0.1);
+    close(transport.tempoAt(2.1), 1);
+    close(transport.positionAt(2.15, 2.05), 2.153828125);
+    close(transport.timeOfAbsolute(2.153828125, 2.05), 2.15);
+  });
+
+  it('eases into and out of a tempo change without losing its timing', () => {
+    const transport = new Transport(PROJECT, LOOP_SECONDS);
+    transport.start(0, 0);
+    transport.setTempo(1.4, 2, 0.32);
+    close(transport.tempoAt(2.08), 1.0625);
+    close(transport.tempoAt(2.24), 1.3375);
+    for (const time of [2.03, 2.08, 2.17, 2.29, 2.4]) {
+      const position = transport.positionAt(time, 2);
+      close(transport.timeOfAbsolute(position, 2), time);
+    }
+  });
+
   it('wraps at the loop length while absolute keeps counting', () => {
     const transport = new Transport(PROJECT, LOOP_SECONDS);
     transport.start(0, 0);

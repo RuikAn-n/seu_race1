@@ -3,6 +3,7 @@ import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from
 import { BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
+import { createReferenceSwingTracker, RIGHT_HAND_TIMEOUT_MS } from '../features/referenceSwing.js';
 import { HandTracker } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
@@ -21,6 +22,7 @@ import { Transport } from '../transport/Transport.js';
 import { CadenzaController, initialCadenzaState } from './CadenzaController.js';
 
 const START_LEAD_SECONDS = 0.03;
+const HAND_LABEL_PREFERENCE = 'gesture-band.swap-hand-labels';
 const JOIN_LEAD_SECONDS = 0.02;
 const PLAYHEAD_UI_INTERVAL_MS = 40;
 const TRAIL_LENGTH = 26;
@@ -32,6 +34,14 @@ const MAX_TAKE_SECONDS = 300;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
+
+function readHandLabelPreference() {
+  try {
+    return globalThis.localStorage?.getItem(HAND_LABEL_PREFERENCE) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {} });
 const levelsOf = ({ tier, pins }) =>
@@ -80,6 +90,7 @@ const initialState = () => ({
   leftHeight: 0.52,
   beatBpm: null,
   cameraState: 'idle',
+  swapHandLabels: readHandLabelPreference(),
   cameraMessage: '摄像头未连接',
   modelState: 'idle',
   trackerBackend: null,
@@ -130,6 +141,12 @@ const LOOP_BY_ENGINE = {
  * React only reads `session.store` and calls the public commands below.
  */
 export class ConductorSession {
+  referenceSwing = createReferenceSwingTracker();
+  rightHandTimer = null;
+  lastSwingMotion = -Infinity;
+  autoPlayPaused = false;
+  playbackStart = null;
+
   constructor() {
     this.store = createStore(initialState());
     this.params = Object.fromEntries(Object.entries(PARAMS).map(([name, spec]) => [name, spec.initial]));
@@ -277,8 +294,11 @@ export class ConductorSession {
     this.params[name] = next;
 
     if (name === 'tempo') {
-      this.transport.setTempo(next, this.renderer.now);
-      this.renderer.setTempo(next);
+      const now = this.renderer.now;
+      const bpmChange = Math.abs(next - this.transport.tempoAt(now)) * PROJECT.bpm;
+      const transition = this.isBand ? 0 : clamp(0.09 + bpmChange * 0.004, 0.09, 0.32);
+      const ramp = this.transport.setTempo(next, now, transition);
+      this.renderer.setTempo(next, ramp);
     } else if (name === 'volume') {
       this.renderer.setVolume(next);
     } else if (name === 'energy') {
@@ -437,7 +457,8 @@ export class ConductorSession {
       this.store.setState({ audioNotice: '至少选择一条音轨后才能播放' });
       return;
     }
-    if (isPlaying) {
+    if (isPlaying || this.playbackStart) {
+      this.autoPlayPaused = true;
       this.stopPlayback(false);
       return;
     }
@@ -445,16 +466,25 @@ export class ConductorSession {
   }
 
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
-  async startPlayback({ when: requested, fromTop = false } = {}) {
-    if (this.state.isPlaying) return;
+  async startPlayback({ when: requested, fromTop = false, fromSwing = false } = {}) {
+    if (this.state.isPlaying || this.playbackStart || !this.state.selectedTrackIds.length) return;
+    const renderer = this.renderer;
+    const start = {};
+    this.playbackStart = start;
     // A cut-off asked of an earlier performance must not end this one.
     this.cancelCutoff();
     if (fromTop) this.transport.stop(this.renderer.now, true);
     this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
-      await this.renderer.ready();
+      await renderer.ready();
       const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
-      await Promise.all(trackIds.map((id) => this.renderer.load(id)));
+      if (this.playbackStart !== start || this.renderer !== renderer || !trackIds.length) return;
+      await Promise.all(trackIds.map((id) => renderer.load(id)));
+      if (this.playbackStart !== start || this.renderer !== renderer) return;
+      if (fromSwing && (this.state.cameraState !== 'ready' || performance.now() - this.lastSwingMotion > RIGHT_HAND_TIMEOUT_MS)) {
+        this.store.setState({ audioNotice: '' });
+        return;
+      }
 
       const now = this.renderer.now;
       const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS);
@@ -467,17 +497,23 @@ export class ConductorSession {
         audioNotice: '',
         activeTrackIds: this.renderer.activeTrackIds(),
       });
+      this.armRightHandTimeout();
       if (this.isBand) this.cadenzas.queue();
     } catch (error) {
+      if (this.playbackStart !== start || this.renderer !== renderer) return;
       console.error(error);
       this.transport.stop(this.renderer.now);
       this.renderer.stopAll({ immediate: true });
       this.stopPlayheadLoop();
       this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+    } finally {
+      if (this.playbackStart === start) this.playbackStart = null;
     }
   }
 
   stopPlayback(resetPosition = false) {
+    this.playbackStart = null;
+    clearTimeout(this.rightHandTimer);
     this.cancelCutoff();
     // Before the flush: a cadenza still waiting must not start now.
     this.cadenzas.abort();
@@ -495,6 +531,16 @@ export class ConductorSession {
     // the written tempo, not at whatever the last conductor left behind.
     if (this.state.cameraState !== 'ready') this.setParam('tempo', 1, { force: true });
     this.syncPendingRules();
+  }
+
+  armRightHandTimeout() {
+    clearTimeout(this.rightHandTimer);
+    if (!this.state.isPlaying || this.state.cameraState !== 'ready') return;
+    this.rightHandTimer = setTimeout(() => {
+      this.referenceSwing.reset();
+      this.stopPlayback();
+      this.store.setState({ beatBpm: null, audioNotice: '右手停止摆动或离开画面，已暂停播放' });
+    }, RIGHT_HAND_TIMEOUT_MS);
   }
 
   /** Forget a cut-off that is still waiting for its bar line. */
@@ -579,7 +625,7 @@ export class ConductorSession {
 
       const now = this.renderer.now;
       const joinAt = Math.max(when ?? 0, now + JOIN_LEAD_SECONDS);
-      this.renderer.start(trackId, this.transport.positionAt(joinAt, now), joinAt);
+      this.renderer.start(trackId, this.transport.positionAt(joinAt, now), joinAt, this.transport.ramp);
       this.store.setState({ audioNotice: '', activeTrackIds: this.renderer.activeTrackIds() });
     } catch (error) {
       console.error(error);
@@ -681,6 +727,7 @@ export class ConductorSession {
   async startCamera(video, canvas) {
     const { cameraState } = this.state;
     if (cameraState === 'ready' || cameraState === 'loading') return;
+    this.autoPlayPaused = false;
 
     if (!navigator.mediaDevices?.getUserMedia) {
       this.store.setState({ cameraState: 'error', cameraMessage: '当前浏览器不支持摄像头' });
@@ -688,6 +735,18 @@ export class ConductorSession {
     }
 
     this.store.setState({ cameraState: 'loading', cameraMessage: '正在连接摄像头', audioNotice: '' });
+    if (!this.isBand) {
+      const stems = this.engines.stems;
+      const trackIds = this.state.selectedTrackIds;
+      // The camera button also supplies the user activation required by Web Audio.
+      void (async () => {
+        await stems.ensureContext().resume();
+        await stems.ready();
+        await Promise.all(trackIds.map((id) => stems.load(id)));
+      })().catch(() => {
+        // A playback attempt reports audio errors if preparation fails.
+      });
+    }
     this.video = video;
     this.canvas = canvas;
 
@@ -695,7 +754,7 @@ export class ConductorSession {
       const stream = await navigator.mediaDevices.getUserMedia({
         // A high frame rate matters more than detail: it shortens the exposure, so a
         // moving hand is less of a smear, and gives the tracker more frames to work with.
-        video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 } },
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
         audio: false,
       });
       this.stream = stream;
@@ -713,6 +772,7 @@ export class ConductorSession {
         gestureLabel: '等待手势',
       });
       this.tracker.start(video, (frame) => this.handleHandFrame(frame));
+      this.armRightHandTimeout();
     } catch (error) {
       console.error(error);
       this.releaseStream();
@@ -726,6 +786,9 @@ export class ConductorSession {
   }
 
   stopCamera() {
+    if (this.state.cameraState === 'ready' && this.state.isPlaying) this.stopPlayback();
+    this.referenceSwing.reset();
+    this.lastSwingMotion = -Infinity;
     this.tracker.stop();
     this.releaseStream();
     this.clearOverlay();
@@ -760,17 +823,59 @@ export class ConductorSession {
     if (this.video) this.video.srcObject = null;
   }
 
+  swapHands() {
+    const swapped = !this.state.swapHandLabels;
+    try {
+      globalThis.localStorage?.setItem(HAND_LABEL_PREFERENCE, String(swapped));
+    } catch {
+      // The current session can still use the calibration if storage is unavailable.
+    }
+    this.store.setState({
+      swapHandLabels: swapped, beatBpm: null, leftPose: '', leftZone: null,
+      handState: { left: false, right: false, count: 0 },
+    });
+    this.sides.reset();
+    this.features.reset();
+    this.referenceSwing.reset();
+    this.lastSwingMotion = -Infinity;
+    Object.values(this.ruleEngines).forEach((engine) => engine.reset());
+  }
+
   handleHandFrame(raw) {
-    // The band is conducted with two hands doing different jobs, so which hand
-    // is which must not flicker; the audio loops keep the tracker's own labels.
-    const result = this.isBand ? this.sides.update(raw) : raw;
+    // A brief handedness label change must not interrupt either source.
+    const calibrated = this.state.swapHandLabels
+      ? { ...raw, hands: raw.hands.map((hand) => ({ ...hand, side: hand.side === 'left' ? 'right' : 'left' })) }
+      : raw;
+    const result = this.sides.update(calibrated);
     const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
     this.drawOverlay(result.hands, frame);
     const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
+    const followsSwing = this.state.cameraState === 'ready';
+    const swing = followsSwing ? this.referenceSwing.update(frame.hands.right.x, result.timestamp) : null;
+    if (swing) {
+      delete params.tempo;
+      if (swing.moving) {
+        const now = performance.now();
+        if (now - this.lastSwingMotion > RIGHT_HAND_TIMEOUT_MS) this.autoPlayPaused = false;
+        this.lastSwingMotion = now;
+        if (this.state.isPlaying) this.armRightHandTimeout();
+        else if (!this.state.standby && !this.autoPlayPaused) void this.startPlayback({ fromSwing: true });
+      }
+      if (swing.bpm != null && (swing.bpm === PROJECT.bpm
+        || Math.abs(swing.bpm - this.params.tempo * PROJECT.bpm) >= 1)) {
+        params.tempo = swing.bpm / PROJECT.bpm;
+      }
+    }
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
     intents.forEach((intent) => this.scheduler.enqueue(intent));
     if (intents.length) this.syncPendingRules();
-    if (this.isBand && frame.events.pulse) this.handlePulse(frame);
+    if (this.isBand && !followsSwing && frame.events.pulse) this.handlePulse(frame);
+    if (this.isBand && this.state.standby && swing?.bpm != null) {
+      this.handlePulse({
+        features: { pulseBpm: swing.bpm, beatInBar: null },
+        events: { pulseTime: swing.time },
+      });
+    }
 
     const left = frame.hands.left.present;
     const right = frame.hands.right.present;
@@ -804,7 +909,11 @@ export class ConductorSession {
     if (Math.abs(state.leftHeight - leftHeightSmoothed) > METER_UI_THRESHOLD) {
       update.leftHeight = leftHeightSmoothed;
     }
-    update.beatBpm = beatBpm == null ? null : Math.round(beatBpm);
+    if (!followsSwing || swing.bpm != null) {
+      update.beatBpm = followsSwing
+        ? Math.round(swing.bpm)
+        : (beatBpm == null ? null : Math.round(beatBpm));
+    }
 
     if (result.timestamp - this.inferenceUiTick > 500) {
       update.inferenceMs = Math.round(result.inferenceMs);
@@ -982,6 +1091,8 @@ export class ConductorSession {
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
+    this.playbackStart = null;
+    clearTimeout(this.rightHandTimer);
     this.cancelCutoff();
     if (this.take) {
       clearInterval(this.takeTimer);

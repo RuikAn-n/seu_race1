@@ -136,6 +136,45 @@ h2 { margin: 8px 0 0; font: 500 24px/1.15 var(--display); letter-spacing: .01em;
 .compact-header { align-items: center; }
 .signal-badge { display: inline-flex; align-items: center; gap: 8px; color: var(--brass-hi); font: 500 12px/1 var(--label); letter-spacing: .1em; }
 .tempo-display { padding: 6px 0 16px; border-bottom: 1px solid var(--line-soft); }
+.reference-metronome {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.reference-metronome-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.reference-metronome-label strong { color: var(--brass-hi); font-size: 12px; }
+.reference-metronome-track {
+  position: relative;
+  height: 24px;
+  margin-inline: 6px;
+  background: linear-gradient(var(--brass-lo), var(--brass-lo)) center / 100% 1px no-repeat;
+}
+.reference-metronome-track::before,
+.reference-metronome-track::after {
+  content: "";
+  position: absolute;
+  inset-block: 6px;
+  width: 1px;
+  background: var(--brass-lo);
+}
+.reference-metronome-track::before { left: 0; }
+.reference-metronome-track::after { right: 0; }
+.reference-metronome-ball {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: var(--brass-hi);
+  box-shadow: 0 0 9px var(--brass-lo);
+}
 .metric-label { color: var(--brass); font: 600 10px/1 var(--label); letter-spacing: .26em; }
 .tempo-number { margin: 6px 0 2px; font: 500 clamp(60px, 6vw, 88px)/.9 var(--display); color: var(--brass-hi); font-variant-numeric: lining-nums; }
 .tempo-number span { margin-left: 10px; color: var(--muted); font: 600 14px/1 var(--label); letter-spacing: .2em; }

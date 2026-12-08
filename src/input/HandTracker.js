@@ -105,7 +105,10 @@ export class HandTracker {
     if (!this.running) return;
     const video = this.video;
     if (video?.requestVideoFrameCallback) {
-      this.frameHandle = { video: true, id: video.requestVideoFrameCallback(() => this.pump()) };
+      this.frameHandle = {
+        video: true,
+        id: video.requestVideoFrameCallback((now, metadata) => this.pump(metadata.captureTime ?? now)),
+      };
     } else {
       this.frameHandle = { video: false, id: requestAnimationFrame(() => this.pump()) };
     }
@@ -118,14 +121,14 @@ export class HandTracker {
     this.frameHandle = 0;
   }
 
-  async pump() {
+  async pump(capturedAt = performance.now()) {
     this.frameHandle = 0;
     if (!this.running) return;
     const video = this.video;
 
     if (!this.inFlight && video && video.readyState >= 2 && video.videoWidth) {
       // MediaPipe requires strictly increasing timestamps in VIDEO mode.
-      const timestamp = Math.max(performance.now(), this.lastTimestamp + 0.001);
+      const timestamp = Math.max(capturedAt, this.lastTimestamp + 0.001);
       this.lastTimestamp = timestamp;
 
       if (this.backend === 'worker') {
