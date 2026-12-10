@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, MAX_LEVEL, TIERS, tierFor } from '../src/config/bigBand.js';
 import { BAND_EVENTS, CHORUS_BEATS, chordAt, n, passageEvents, renderArrangement } from '../src/score/bigBandScore.js';
-import { SCENES, isCadenzaScene } from '../src/score/form.js';
-import { closeVoicing, parseChord, voiceLead } from '../src/score/harmony.js';
+import { KEYS, SCENES, isCadenzaScene, keyById, nextKey } from '../src/score/form.js';
+import { closeVoicing, parseChord, transposeSymbol, transposeText, voiceLead } from '../src/score/harmony.js';
 import { writeMidiFile } from '../src/score/smf.js';
 
 const WIND_SECTIONS = ['saxes', 'trumpets', 'trombones'];
@@ -202,5 +202,41 @@ describe('writeMidiFile', () => {
     assert.ok(text.includes(Buffer.from([0x91, 60, 90])));
     assert.ok(text.includes(Buffer.from([0x81, 60, 0])));
     assert.ok(text.includes(Buffer.from([0xff, 0x51, 0x03, 0x0a, 0x2c, 0x2b])));
+  });
+});
+
+describe('keys', () => {
+  it('goes from the written D up a half step, and back', () => {
+    assert.deepEqual(KEYS.map(({ id, semitones }) => [id, semitones]), [['D', 0], ['Eb', 1]]);
+    assert.equal(nextKey('D'), 'Eb');
+    assert.equal(nextKey('Eb'), 'D');
+    assert.equal(keyById('nowhere').id, 'D');
+  });
+
+  it('respells chord symbols for the key, and leaves them alone in D', () => {
+    const lift = (symbol) => transposeSymbol(symbol, 1, { flats: true });
+    assert.deepEqual(['Dmaj9', 'Em9', 'A13', 'F#m11', 'B7alt', 'Bbmaj7#11', 'Gmaj7#11'].map(lift),
+      ['Ebmaj9', 'Fm9', 'Bb13', 'Gm11', 'C7alt', 'Bmaj7#11', 'Abmaj7#11']);
+    assert.equal(transposeSymbol('F#m11', 0), 'F#m11');
+    assert.equal(transposeSymbol('Bbmaj7#11', 2), 'Cmaj7#11');
+  });
+
+  it('every chord of every chorus still parses after the lift', () => {
+    SCENES.forEach((scene) => scene.bars.forEach((bar) => bar.split(' ').forEach((symbol) => {
+      const lifted = parseChord(transposeSymbol(symbol, 1, { flats: true }));
+      assert.equal((lifted.root - parseChord(symbol).root + 12) % 12, 1, symbol);
+    })));
+  });
+
+  it('respells key names in text', () => {
+    assert.equal(transposeText('D 大调', 1, { flats: true }), 'E♭ 大调');
+    assert.equal(transposeText('D 小调 → C', 1, { flats: true }), 'E♭ 小调 → D♭');
+    assert.equal(transposeText('萨克斯独奏', 1, { flats: true }), '萨克斯独奏');
+  });
+
+  it('a half step up takes few notes of the band out of their instruments\' range', () => {
+    const pitched = BAND_EVENTS.filter((event) => event.sectionId !== 'drums');
+    const out = pitched.filter((event) => event.note + 1 > BIG_BAND_PARTS.find((part) => part.channel === event.channel).range[1]);
+    assert.ok(out.length / pitched.length < 0.02, `${out.length} of ${pitched.length}`);
   });
 });

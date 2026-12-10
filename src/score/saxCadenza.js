@@ -86,7 +86,7 @@ export const SAX_CADENZA = {
     const notes = performNotes(NOTES, rubato, startTime, channel, (note) => (note.length >= 1 ? 0.94 : 0.88));
     const first = notes[0].on;
     return [
-      { on: first - KEYSWITCH_LEAD, off: first - KEYSWITCH_LEAD / 3, channel, note: KEYSWITCH.expressive, velocity: 80 },
+      { on: first - KEYSWITCH_LEAD, off: first - KEYSWITCH_LEAD / 3, channel, note: KEYSWITCH.expressive, velocity: 80, keyswitch: true },
       ...notes,
     ];
   },

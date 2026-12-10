@@ -1,7 +1,8 @@
 import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
 import { CONDUCTING, PROJECT } from '../config/project.js';
 import { cadenzaById, cadenzaForScene } from '../score/cadenzas.js';
-import { SCENES } from '../score/form.js';
+import { KEYS, SCENES, keyById } from '../score/form.js';
+import { transposeSymbol, transposeText } from '../score/harmony.js';
 import { CadenzaPanel } from './CadenzaPanel.jsx';
 import { formatTime } from '../lib/math.js';
 import { useSession, useSessionState } from './SessionContext.js';
@@ -23,6 +24,10 @@ const selectPendingLevels = (state) => state.pendingLevels;
 const selectPins = (state) => state.pins;
 const selectScene = (state) => state.scene;
 const selectPendingScene = (state) => state.pendingScene;
+const selectGuest = (state) => state.guest;
+const selectKey = (state) => state.key;
+const selectPendingKey = (state) => state.pendingKey;
+const selectCadenzaPlaying = (state) => state.cadenzaPhase === 'playing';
 const selectBar = (state) => state.bar;
 const selectBeat = (state) => state.beat;
 const selectStandby = (state) => state.standby;
@@ -40,11 +45,15 @@ function LeadSheet() {
   const bar = useSessionState(selectBar);
   const beat = useSessionState(selectBeat);
   const isPlaying = useSessionState(selectIsPlaying);
+  const key = keyById(useSessionState(selectKey));
+  const pendingKey = useSessionState(selectPendingKey);
+  const cadenzaPlaying = useSessionState(selectCadenzaPlaying);
   const cadenza = cadenzaForScene(scene);
   const current = cadenza ? cadenza.scene : SCENES.find(({ id }) => id === scene);
+  const spell = { flats: key.flats };
 
   return (
-    <div className="lead-sheet" data-scene={scene}>
+    <div className="lead-sheet" data-scene={scene} data-key={key.id}>
       <div className="scene-tabs" role="group" aria-label="曲段">
         {SCENES.map((item) => (
           <button
@@ -55,9 +64,25 @@ function LeadSheet() {
             onClick={() => session.setScene(item.id)}
           >
             <strong>{item.id}</strong>
-            <span>{item.name}<small>{item.id === pendingScene ? '下一乐句进入' : item.key}</small></span>
+            <span>{item.name}<small>{item.id === pendingScene ? '下一乐句进入' : transposeText(item.key, key.semitones, spell)}</small></span>
           </button>
         ))}
+        <div className="key-picker" role="group" aria-label="调性">
+          {KEYS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`key-option ${item.id === key.id ? 'is-current' : ''} ${item.id === pendingKey ? 'is-pending' : ''}`}
+              aria-pressed={item.id === key.id}
+              disabled={cadenzaPlaying}
+              title={cadenzaPlaying ? '华彩进行中，奏完才能转调' : '下一乐句转调'}
+              onClick={() => session.setKey(item.id)}
+            >
+              <strong>{item.name}</strong>
+              <small>{item.id === pendingKey ? '下一乐句转调' : item.label}</small>
+            </button>
+          ))}
+        </div>
         {cadenza && (
           <div className="scene-tab is-current is-cadenza" aria-current="true">
             <strong>{cadenza.scene.id}</strong>
@@ -73,7 +98,7 @@ function LeadSheet() {
             <li key={index} className={`${here ? 'is-here' : ''} ${index % PROJECT.phraseBars === 0 ? 'starts-phrase' : ''}`}>
               <span className="bar-number">{index + 1}</span>
               {symbols.map((symbol, half) => (
-                <span key={half} className={`chord ${here && Math.floor(beat / (PROJECT.beatsPerBar / symbols.length)) === half ? 'is-sounding' : ''}`}>{symbol}</span>
+                <span key={half} className={`chord ${here && Math.floor(beat / (PROJECT.beatsPerBar / symbols.length)) === half ? 'is-sounding' : ''}`}>{transposeSymbol(symbol, key.semitones, spell)}</span>
               ))}
             </li>
           );
@@ -90,6 +115,8 @@ function Passages({ section }) {
   const pinned = useSessionState(selectPins)[section.id] != null;
   const soloist = cadenzaById(useSessionState(selectCadenzaSoloist));
   const soloing = useSessionState(selectCadenzaPhase) === 'playing' && section.id === soloist.sectionId;
+  const guest = useSessionState(selectGuest);
+  const guided = Boolean(guest?.sections.includes(section.id)) && !soloing;
   return (
     <>
       <ol className="passages">
@@ -100,6 +127,7 @@ function Passages({ section }) {
               className={`passage ${level === index + 1 ? 'is-current' : ''} ${pending === index + 1 && pending !== level ? 'is-pending' : ''}`}
               aria-pressed={level === index + 1}
               aria-label={`${section.name}第 ${index + 1} 乐段：${passage.name}`}
+              disabled={guided}
               onClick={() => session.setSectionLevel(section.id, index + 1)}
             >
               <span className="passage-number">{index + 1}</span>
@@ -112,6 +140,8 @@ function Passages({ section }) {
       <div className="stand-foot">
         {soloing
           ? <span className="is-soloing">华彩独奏中 · 不受手势控制</span>
+          : guided
+          ? <span className="is-guest">第二位指挥带领 · 手越高越响</span>
           : pinned
           ? <button type="button" className="release" onClick={() => session.releaseSection(section.id)}>指挥指定 · 交还乐队</button>
           : <span>跟随全队强度</span>}

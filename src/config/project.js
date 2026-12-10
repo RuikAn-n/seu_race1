@@ -80,7 +80,8 @@ export const CONDUCTING = {
 export const HAND_TRACKING = {
   wasmPath: '/wasm',
   modelPath: '/models/hand_landmarker.task',
-  numHands: 2,
+  /** Two people: the conductor and a guest beside them (features/participants.js). */
+  numHands: 4,
   /**
    * On the CPU one frame takes about 60 ms, which is 15 frames a second: too
    * few to see a beating hand turn. The GPU is several times faster. If it

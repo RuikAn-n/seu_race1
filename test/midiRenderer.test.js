@@ -294,3 +294,95 @@ describe('MidiRenderer', () => {
     assert.equal(solo.filter(({ bytes }) => bytes[0] === 0xb2 && bytes[1] === 11).length, 3);
   });
 });
+
+describe('MidiRenderer key', () => {
+  const ON = 0x90;
+  const OFF = 0x80;
+  const keyEvents = [
+    { start: 0, duration: 3, note: 60, velocity: 100, channel: 1, sectionId: 'a' },
+    { start: 2, duration: 0.5, note: 64, velocity: 100, channel: 1, sectionId: 'a' },
+    { start: 2, duration: 0.25, note: 36, velocity: 100, channel: 10, sectionId: 'd' },
+    { start: 3, duration: 0.5, note: 79, velocity: 100, channel: 2, sectionId: 'b' },
+  ];
+  const keySetup = () => {
+    let now = 0;
+    const sent = [];
+    const transport = new Transport(PROJECT, 4);
+    const output = { id: 'p', name: 'IAC', state: 'connected', send: (bytes, ms) => sent.push({ bytes, ms }) };
+    const renderer = new MidiRenderer({
+      sections: [{ id: 'a' }, { id: 'b' }, { id: 'd' }],
+      events: keyEvents,
+      transport,
+      secondsPerBeat: 1,
+      loopSeconds: 4,
+      lookAhead: 0.08,
+      timers: { set: () => 1, clear: () => {} },
+      clock: () => now,
+      requestAccess: async () => ({ outputs: new Map([['p', output]]) }),
+      ranges: { 1: [40, 90], 2: [56, 80] },
+      unpitched: [10],
+    });
+    const of = (status) => sent.filter(({ bytes }) => (bytes[0] & 0xf0) === status).map(({ bytes, ms }) => ({ note: bytes[1], ms }));
+    const run = (until) => {
+      while (now < until) {
+        now = Math.round((now + 0.02) * 1000) / 1000;
+        renderer.pump();
+      }
+    };
+    const begin = async () => {
+      await renderer.connect();
+      transport.start(0, 0);
+      ['a', 'b', 'd'].forEach((id) => renderer.start(id, 0, 0));
+    };
+    return { renderer, ons: () => of(ON), offs: () => of(OFF), run, begin };
+  };
+
+  it('in the written key nothing moves', async () => {
+    const h = keySetup();
+    await h.begin();
+    h.run(3.9);
+    assert.deepEqual(h.ons().map(({ note }) => note), [60, 64, 36, 79]);
+  });
+
+  it('a key set before playing moves every pitched note, leaves the drums, and folds what leaves the range', async () => {
+    const h = keySetup();
+    h.renderer.setTranspose(2);
+    await h.begin();
+    h.run(3.9);
+    // 79 + 2 = 81 is above the part's 80: it is played an octave down.
+    assert.deepEqual(h.ons().map(({ note }) => note), [62, 66, 36, 69]);
+  });
+
+  it('a change mid-play moves what comes after it and releases what is held over it', async () => {
+    const h = keySetup();
+    await h.begin();
+    h.run(1.5);
+    h.renderer.setTranspose(1, 2);
+    h.run(3.9);
+    assert.deepEqual(h.ons().map(({ note }) => note), [60, 65, 36, 80]);
+    const held = h.offs().find(({ note }) => note === 60);
+    assert.ok(Math.abs(held.ms - 2000) < 0.01, `released at ${held.ms}`);
+  });
+
+  it('a change the look-ahead has already passed takes the old note back and sends the new one on time', async () => {
+    const h = keySetup();
+    await h.begin();
+    h.run(1.96);
+    assert.ok(h.ons().some(({ note }) => note === 64), 'the note at 2 s is already on its way');
+    h.renderer.setTranspose(1, 2);
+    h.run(2.2);
+    assert.ok(Math.abs(h.offs().find(({ note }) => note === 64).ms - 2000) < 0.01);
+    near(h.ons().find(({ note }) => note === 65).ms, 2000);
+    assert.equal(h.ons().filter(({ note }) => note === 36).length, 1, 'the drums are not played twice');
+  });
+
+  it('keeps the key across a stop', async () => {
+    const h = keySetup();
+    await h.begin();
+    h.run(0.5);
+    h.renderer.setTranspose(1, 1);
+    h.run(1.2);
+    h.renderer.stopAll();
+    assert.equal(h.renderer.semitonesAt(0), 1);
+  });
+});

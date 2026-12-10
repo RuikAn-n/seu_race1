@@ -114,3 +114,24 @@ export const voiceLead = (previous, pitchClasses, [low, high]) => {
   return previous.length ? voiceLead([], pitchClasses, [low, high]) : pitchClasses.map((pitchClass, index) =>
     nearest(high - index * 6, [pitchClass]));
 };
+
+const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+/**
+ * A chord symbol moved by `semitones`, the root spelled with flats or sharps
+ * as the key asks: transposeSymbol('Bbmaj7#11', 2) -> 'Cmaj7#11'.
+ */
+export const transposeSymbol = (symbol, semitones, { flats = false } = {}) => {
+  if (!semitones) return symbol;
+  const [, rootName, quality] = symbol.match(/^([A-G][b#]?)(.*)$/);
+  const pitchClass = (((ROOTS[rootName] + semitones) % 12) + 12) % 12;
+  return (flats ? FLAT_NAMES : SHARP_NAMES)[pitchClass] + quality;
+};
+
+/**
+ * Every note name in a line of text moved by `semitones`, flats printed as ♭:
+ * transposeText('D 小调 → C', 1, { flats: true }) -> 'E♭ 小调 → D♭'.
+ */
+export const transposeText = (text, semitones, options = {}) =>
+  text.replace(/(?<![A-Za-z])[A-G][b#]?(?![A-Za-z0-9])/g, (name) => transposeSymbol(name, semitones, options).replace('b', '♭'));

@@ -23,6 +23,8 @@ const selectArmingRule = (state) => state.armingRule;
 const selectArmingProgress = (state) => state.armingProgress;
 const selectRecording = (state) => state.recording;
 const selectTooClose = (state) => state.tooClose;
+const selectPeople = (state) => state.people;
+const selectGuest = (state) => state.guest;
 
 const BAND_RULES = new Map(PRESET_BY_ENGINE.midi.rules.map((rule) => [rule.id, rule]));
 
@@ -32,7 +34,8 @@ const LEGEND = [
   ['左手 张开', '抬高 / 放低', '全体更激昂 / 更安静'],
   ['左手 一二三指', '停在某一组上', '该组奏第 1 / 2 / 3 乐段'],
   ['左手 握拳', '停在某一组上', '该组下一拍收住'],
-  ['双手 同一手形', '都停住不动', '张开：全体合奏 · 一指 / 二指：A / B 段 · 握拳：全体收束'],
+  ['双手 同一手形', '都停住不动', '张开：全体合奏 · 一指 / 二指：A / B 段 · 三指：转调 · 握拳：全体收束'],
+  ['第二个人', '站到指挥旁边举手', '带领管乐三组：手低 / 中 / 高 = 第 1 / 2 / 3 乐段 · 握拳：管乐休止'],
 ];
 
 const zoneStyle = ([left, top, right, bottom]) => ({
@@ -109,6 +112,8 @@ export function CameraPanel() {
   const band = useSessionState(selectEngine) === 'midi';
   const recording = useSessionState(selectRecording);
   const tooClose = useSessionState(selectTooClose);
+  const people = useSessionState(selectPeople);
+  const guest = useSessionState(selectGuest);
 
   /** Saves what the tracker saw as a JSON file, to tune recognition against real conducting. */
   const toggleRecording = () => {
@@ -153,8 +158,8 @@ export function CameraPanel() {
           <strong>{modelState === 'ready' ? 'MEDIAPIPE HANDS' : 'CAMERA OFFLINE'}</strong>
         </div>
         <div className="stage-readout readout-top-right">
-          <span className="readout-label">HANDS</span>
-          <strong>{handCount}/2</strong>
+          <span className="readout-label">HANDS {handCount}/4</span>
+          <strong data-people={handCount ? people : 0}>{handCount ? people : 0} 人{band && guest ? ` · 管乐第 ${guest.level} 乐段` : ''}</strong>
         </div>
         {cameraState === 'ready' && (
           <div className="stage-readout readout-bottom-right">
