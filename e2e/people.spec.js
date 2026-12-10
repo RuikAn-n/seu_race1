@@ -121,3 +121,51 @@ test('a guest who left while using the stems no longer controls the horns on ret
   await cue.click();
   await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '3');
 });
+
+test('a replacement guest takes over at the entry level after a source switch', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  const midi = page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' });
+  const trumpets = page.locator('.zone[data-zone="trumpets"]');
+  await midi.click();
+  await page.evaluate((hands) => window.__show(hands, 600), CONDUCTOR);
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
+  await page.evaluate((hands) => window.__show([...hands, [0.8, 0.15], [0.9, 0.15]], 900), CONDUCTOR);
+  await expect(trumpets).toHaveAttribute('data-level', '3');
+
+  await page.getByRole('button', { name: '内置音轨' }).click();
+  await page.evaluate((hands) => window.__show(hands, 2000), CONDUCTOR);
+  await expect(page.locator('[data-people="1"]')).toBeAttached();
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
+  await expect(page.locator('[data-people="2"]')).toBeAttached();
+  await midi.click();
+  await expect(page.locator('.is-guest')).toHaveCount(3);
+  await expect(trumpets).toHaveAttribute('data-level', '2');
+});
+
+test('a held fist before guest takeover is applied at the handover', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.evaluate(() => {
+    const { session } = window.__conductorDebug;
+    let now = 100;
+    session.engines.midi.clock = () => now;
+    window.__stepAudio = (seconds) => {
+      now = 100 + seconds;
+      session.scheduler.tick();
+    };
+  });
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+  await page.evaluate((hands) => {
+    window.__stepAudio(0.1);
+    window.__show(hands, 600);
+    window.__show([...hands, [0.8, 0.2, 'fist'], [0.9, 0.5]], 1600);
+    window.__stepAudio(0.65);
+    window.__stepAudio(2.65);
+  }, CONDUCTOR);
+
+  await expect(page.locator('.is-guest')).toHaveCount(3);
+  await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '0');
+});
