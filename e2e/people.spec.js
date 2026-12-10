@@ -43,6 +43,7 @@ const setup = () => {
 
 // The conductor: left hand open at mid height, right hand in a fist (no two-hand gesture).
 const CONDUCTOR = [[0.25, 0.5, 'open', 'left'], [0.5, 0.5, 'fist', 'right']];
+const DUET = [...CONDUCTOR, [0.8, 0.5], [0.9, 0.5]];
 const snapshot = (page) => page.evaluate(() => window.__conductorDebug.snapshot().band);
 
 test('a second person beside the conductor takes the horns, raises them, and gives them back on leaving', async ({ page }) => {
@@ -58,7 +59,7 @@ test('a second person beside the conductor takes the horns, raises them, and giv
   expect((await snapshot(page)).guest).toBeNull();
 
   // A guest steps up on the right with both hands at mid height, and stays.
-  await page.evaluate((conductor) => window.__show([...conductor, [0.8, 0.5], [0.9, 0.5]], 1200), CONDUCTOR);
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
   await expect(page.locator('[data-people="2"]')).toBeAttached();
   // On the next bar line the horns are the guest's, on their counterlines (passage 2).
   await expect.poll(async () => (await snapshot(page)).guest?.level, { timeout: 5000 }).toBe(2);
@@ -89,4 +90,34 @@ test('a second person beside the conductor takes the horns, raises them, and giv
   band = await snapshot(page);
   expect(band.levels.saxes).toBeGreaterThan(0);
   await expect(page.locator('.is-guest')).toHaveCount(0);
+});
+
+test('a guest recognised before switching to MIDI takes the horns', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  await page.evaluate((hands) => window.__show(hands, 600), CONDUCTOR);
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
+  await expect(page.locator('[data-people="2"]')).toBeAttached();
+
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await expect(page.locator('.is-guest')).toHaveCount(3);
+  await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '2');
+});
+
+test('a guest who left while using the stems no longer controls the horns on return to MIDI', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.evaluate((hands) => window.__show(hands, 600), CONDUCTOR);
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
+  await expect(page.locator('.is-guest')).toHaveCount(3);
+
+  await page.getByRole('button', { name: '内置音轨' }).click();
+  await page.evaluate((hands) => window.__show(hands, 2000), CONDUCTOR);
+  await expect(page.locator('[data-people="1"]')).toBeAttached();
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await expect(page.locator('.is-guest')).toHaveCount(0);
+  const cue = page.getByRole('button', { name: '小号组第 3 乐段：高音领奏' });
+  await cue.click();
+  await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '3');
 });

@@ -99,6 +99,33 @@ test('big band engine plays through MIDI and can switch back to the stems', asyn
   await expect(page.locator('.mixer-panel')).toHaveAttribute('data-active-track-count', '3');
 });
 
+test('switching to MIDI while loops load leaves playback stopped until it is started again', async ({ page }) => {
+  let releaseAudio;
+  const audioReady = new Promise((resolve) => { releaseAudio = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    await audioReady;
+    await route.continue();
+  });
+  await page.goto('/');
+
+  const requestedAudio = page.waitForRequest('**/audio/*.flac');
+  const loading = page.evaluate(() => window.__conductorDebug.session.startPlayback());
+  try {
+    await requestedAudio;
+    await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+    await expect(page.locator('.track-card')).toHaveCount(6);
+  } finally {
+    releaseAudio();
+    await loading;
+  }
+
+  const mixer = page.locator('.mixer-panel');
+  await expect(mixer).toHaveAttribute('data-playing', 'false');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '0');
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(mixer).toHaveAttribute('data-active-track-count', '6');
+});
+
 test('passages are chosen per section and change on the bar line', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();

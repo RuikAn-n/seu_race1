@@ -202,6 +202,7 @@ export class ConductorSession {
     this.inferenceUiTick = 0;
     this.trail = [];
     this.countIn = 0;
+    this.playbackStart = null;
     /** A final cut-off waiting for the end of its bar (setTimeout id), or null. */
     this.cutoffTimer = null;
   }
@@ -254,6 +255,7 @@ export class ConductorSession {
     }
 
     if (this.state.isPlaying) this.stopPlayback(false);
+    this.playbackStart = null;
     this.ruleEngine.reset();
     const tracks = engine === 'midi' ? BIG_BAND_SECTIONS : TRACKS;
     this.transport.setDuration(LOOP_BY_ENGINE[engine]);
@@ -276,6 +278,7 @@ export class ConductorSession {
     });
     this.renderer.setVolume(this.params.volume);
     this.renderer.setTempo(this.params.tempo);
+    if (this.isBand) this.syncGuestPresence(this.participants.people === 2);
   }
 
   selectMidiPort(id) {
@@ -416,24 +419,21 @@ export class ConductorSession {
 
   // ── big band: a second player ──────────────────────────────────────────
 
-  /**
-   * The guest takes the horns on the next bar line when they step up, and
-   * gives them back when they leave. In between, the height of their highest
-   * hand picks the horns' passage (low 1, middle 2, high 3; a fist rests
-   * them), once it has stayed there a moment.
-   */
-  followGuest({ joined, left, guest }, time) {
-    if (joined) {
-      this.enqueue({ ruleId: 'guest-join', quantize: 'bar', actions: [{ type: 'guestJoin' }] });
-      this.guestAsk = { level: GUEST_JOIN_LEVEL, target: null };
-      this.syncPendingRules();
-    }
-    if (left) {
-      this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
-      this.guestAsk = null;
-      this.syncPendingRules();
-      return;
-    }
+  /** Hand over the horns at the next bar based on who is currently tracked. */
+  syncGuestPresence(present) {
+    if (present === Boolean(this.guestAsk)) return;
+    this.guestAsk = present ? { level: GUEST_JOIN_LEVEL, target: null } : null;
+    this.enqueue({
+      ruleId: present ? 'guest-join' : 'guest-leave',
+      quantize: 'bar',
+      actions: [{ type: present ? 'guestJoin' : 'guestLeave' }],
+    });
+    this.syncPendingRules();
+  }
+
+  /** The guest's highest hand picks the horns' passage once it holds its height. */
+  followGuest({ people, guest }, time) {
+    this.syncGuestPresence(people === 2);
     const ask = this.guestAsk;
     if (!ask || !guest?.present) return;
     const level = guestLevelFor(guest, ask.level);
@@ -477,7 +477,7 @@ export class ConductorSession {
       this.store.setState({ audioNotice: '先启动摄像头，再用右手打一小节预备拍' });
       return;
     }
-    if (this.state.isPlaying) this.stopPlayback(true);
+    if (this.state.isPlaying || this.playbackStart) this.stopPlayback(true);
     this.countIn = 0;
     this.store.setState({ standby: true, countIn: 0, audioNotice: '' });
   }
@@ -527,38 +527,48 @@ export class ConductorSession {
 
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
-    if (this.state.isPlaying) return;
+    if (this.state.isPlaying || this.playbackStart) return;
+    const renderer = this.renderer;
+    // Only this request may start playback after its audio finishes loading.
+    const start = {};
+    this.playbackStart = start;
     // A cut-off asked of an earlier performance must not end this one.
     this.cancelCutoff();
-    if (fromTop) this.transport.stop(this.renderer.now, true);
+    if (fromTop) this.transport.stop(renderer.now, true);
     this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
-      await this.renderer.ready();
+      await renderer.ready();
+      if (this.playbackStart !== start) return;
       const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
-      await Promise.all(trackIds.map((id) => this.renderer.load(id)));
+      await Promise.all(trackIds.map((id) => renderer.load(id)));
+      if (this.playbackStart !== start) return;
 
-      const now = this.renderer.now;
+      const now = renderer.now;
       const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS);
       const position = this.transport.start(now, when);
-      trackIds.forEach((id) => this.renderer.start(id, position, when));
+      trackIds.forEach((id) => renderer.start(id, position, when));
 
       this.startPlayheadLoop();
       this.store.setState({
         isPlaying: true,
         audioNotice: '',
-        activeTrackIds: this.renderer.activeTrackIds(),
+        activeTrackIds: renderer.activeTrackIds(),
       });
       if (this.isBand) this.cadenzas.queue();
     } catch (error) {
+      if (this.playbackStart !== start) return;
       console.error(error);
-      this.transport.stop(this.renderer.now);
-      this.renderer.stopAll({ immediate: true });
+      this.transport.stop(renderer.now);
+      renderer.stopAll({ immediate: true });
       this.stopPlayheadLoop();
       this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+    } finally {
+      if (this.playbackStart === start) this.playbackStart = null;
     }
   }
 
   stopPlayback(resetPosition = false) {
+    this.playbackStart = null;
     this.cancelCutoff();
     // Before the flush: a cadenza still waiting must not start now.
     this.cadenzas.abort();
@@ -862,8 +872,7 @@ export class ConductorSession {
     this.trail = [];
     this.sides.reset();
     this.participants.reset();
-    if (this.band.guest || this.guestAsk) this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
-    this.guestAsk = null;
+    this.syncGuestPresence(false);
     this.store.setState({ people: 1 });
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // Mid-performance the band keeps the tempo it was last given; a sudden jump
@@ -1107,6 +1116,7 @@ export class ConductorSession {
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
+    this.playbackStart = null;
     this.cancelCutoff();
     if (this.take) {
       clearInterval(this.takeTimer);
