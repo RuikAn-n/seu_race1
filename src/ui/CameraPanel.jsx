@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Camera, CameraOff, Hand } from 'lucide-react';
 import { STAGE_ZONES } from '../config/stage.js';
 import { MAX_LEVEL } from '../config/bigBand.js';
@@ -100,10 +100,16 @@ function StagePlan() {
   );
 }
 
+const releaseGestureDownload = (download) => {
+  if (download.current) URL.revokeObjectURL(download.current.url);
+  download.current = null;
+};
+
 export function CameraPanel() {
   const session = useSession();
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const gestureDownload = useRef(null);
   const cameraState = useSessionState(selectCameraState);
   const cameraMessage = useSessionState(selectCameraMessage);
   const modelState = useSessionState(selectModelState);
@@ -119,16 +125,30 @@ export function CameraPanel() {
   const people = useSessionState(selectPeople);
   const guest = useSessionState(selectGuest);
 
+  useEffect(() => () => releaseGestureDownload(gestureDownload), []);
+
   /** Saves what the tracker saw as a JSON file, to tune recognition against real conducting. */
   const toggleRecording = () => {
     const frames = session.toggleRecording();
     if (!frames) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(frames)], { type: 'application/json' }));
-    const link = Object.assign(document.createElement('a'), { href: url, download: `conducting-${Date.now()}.json` });
+    if (gestureDownload.current?.frames !== frames) {
+      releaseGestureDownload(gestureDownload);
+      gestureDownload.current = {
+        frames,
+        url: URL.createObjectURL(new Blob([JSON.stringify(frames)], { type: 'application/json' })),
+        filename: `conducting-${Date.now()}.json`,
+      };
+    }
+    const { url, filename } = gestureDownload.current;
+    const link = Object.assign(document.createElement('a'), { href: url, download: filename });
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
+
+  const discardRecording = () => {
+    releaseGestureDownload(gestureDownload);
+    session.discardGestureRecording();
   };
 
   const cameraOpen = cameraState === 'ready' || cameraState === 'loading';
@@ -194,7 +214,7 @@ export function CameraPanel() {
           </button>
         )}
         {gestureRecordingAvailable && (
-          <button className="ghost-button" type="button" onClick={() => session.discardGestureRecording()}>
+          <button className="ghost-button" type="button" onClick={discardRecording}>
             丢弃这段手势数据
           </button>
         )}

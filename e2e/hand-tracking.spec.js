@@ -64,6 +64,24 @@ test('camera disconnection stops recognition and allows the camera to be started
 
 test('closing the camera keeps a stopped gesture recording available after reopening', async ({ page }) => {
   test.setTimeout(60_000);
+  await page.addInitScript(() => {
+    const gestureUrls = new Set();
+    const createUrl = URL.createObjectURL.bind(URL);
+    const revokeUrl = URL.revokeObjectURL.bind(URL);
+    window.__gestureDownloads = { created: 0, revoked: 0 };
+    URL.createObjectURL = (blob) => {
+      const url = createUrl(blob);
+      if (blob.type === 'application/json') {
+        gestureUrls.add(url);
+        window.__gestureDownloads.created += 1;
+      }
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      if (gestureUrls.delete(url)) window.__gestureDownloads.revoked += 1;
+      revokeUrl(url);
+    };
+  });
   await page.goto('/');
   const start = page.getByRole('button', { name: '启动摄像头' });
   const status = page.locator('.connection-state');
@@ -92,7 +110,9 @@ test('closing the camera keeps a stopped gesture recording available after reope
   const retry = page.waitForEvent('download');
   await save.click();
   expect(JSON.parse(readFileSync(await (await retry).path(), 'utf8'))).toEqual(frames);
+  expect(await page.evaluate(() => window.__gestureDownloads.created)).toBe(1);
   await page.getByRole('button', { name: '丢弃这段手势数据' }).click();
+  expect(await page.evaluate(() => window.__gestureDownloads.revoked)).toBe(1);
   await expect(record).toBeVisible();
 });
 
@@ -128,4 +148,27 @@ test('a long gesture capture stops automatically and leaves a download', async (
   await expect(page.getByText('已达到手势录制上限')).toBeVisible();
   await expect(page.getByRole('button', { name: '保存手势数据', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: '停止并保存' })).toHaveCount(0);
+});
+
+test('a frame captured after the deadline cannot extend a recording while the timer is delayed', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: '启动摄像头' }).click();
+  await expect(page.locator('.connection-state')).toHaveText('实时识别中', { timeout: 25_000 });
+  await page.getByRole('button', { name: '录制手势数据' }).click();
+  const deadline = await page.evaluate(() => {
+    const { tracker } = window.__conductorDebug.session;
+    const startedAt = tracker.recordingStartedAt;
+    const emit = (timestamp) => tracker.emit({ timestamp, landmarks: [], handedness: [] }, 1);
+    emit(startedAt + 59_999);
+    emit(startedAt + 60_000);
+    emit(startedAt + 61_000);
+    return startedAt + 60_000;
+  });
+  await expect(page.getByText('已达到手势录制上限')).toBeVisible();
+  const saved = page.waitForEvent('download');
+  await page.getByRole('button', { name: '保存手势数据', exact: true }).click();
+  const frames = JSON.parse(readFileSync(await (await saved).path(), 'utf8'));
+  expect(frames.some(({ timestamp }) => timestamp === deadline - 1)).toBe(true);
+  expect(frames.every(({ timestamp }) => timestamp < deadline)).toBe(true);
 });

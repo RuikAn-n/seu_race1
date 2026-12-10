@@ -1,5 +1,6 @@
 import { createLandmarker, serializeResult } from './createLandmarker.js';
 
+export const MAX_GESTURE_RECORDING_MS = 60_000;
 const MAX_GESTURE_FRAMES = 1800;
 
 const handSide = (label, swap) => {
@@ -186,8 +187,9 @@ export class HandTracker {
     const frame = { timestamp, hands, inferenceMs, backend: this.backend };
     const frames = this.recording;
     if (frames && timestamp >= this.recordingStartedAt && frames.length < MAX_GESTURE_FRAMES) {
-      frames.push({ timestamp, hands });
-      if (frames.length === MAX_GESTURE_FRAMES) this.onRecordingLimit?.();
+      const withinLimit = timestamp < this.recordingStartedAt + MAX_GESTURE_RECORDING_MS;
+      if (withinLimit) frames.push({ timestamp, hands });
+      if (!withinLimit || frames.length === MAX_GESTURE_FRAMES) this.onRecordingLimit?.();
     }
     this.onResult(frame);
   }

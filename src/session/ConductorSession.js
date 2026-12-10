@@ -4,7 +4,7 @@ import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tier
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
 import { createParticipants, guestLevelFor } from '../features/participants.js';
-import { HandTracker } from '../input/HandTracker.js';
+import { HandTracker, MAX_GESTURE_RECORDING_MS } from '../input/HandTracker.js';
 import { clamp } from '../lib/math.js';
 import { createStore } from '../lib/store.js';
 import { startAudioRecording } from '../export/AudioRecorder.js';
@@ -30,7 +30,6 @@ const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
 /** Longest take kept in memory (seconds). */
 const MAX_TAKE_SECONDS = 300;
-const MAX_GESTURE_RECORDING_MS = 60_000;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
