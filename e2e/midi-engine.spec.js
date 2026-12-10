@@ -99,6 +99,113 @@ test('big band engine plays through MIDI and can switch back to the stems', asyn
   await expect(page.locator('.mixer-panel')).toHaveAttribute('data-active-track-count', '3');
 });
 
+test('switching to MIDI while loops load leaves playback stopped until it is started again', async ({ page }) => {
+  let releaseAudio;
+  const audioReady = new Promise((resolve) => { releaseAudio = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    await audioReady;
+    await route.continue();
+  });
+  await page.goto('/');
+
+  const requestedAudio = page.waitForRequest('**/audio/*.flac');
+  const loading = page.evaluate(() => window.__conductorDebug.session.startPlayback());
+  try {
+    await requestedAudio;
+    await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+    await expect(page.locator('.track-card')).toHaveCount(6);
+  } finally {
+    releaseAudio();
+    await loading;
+  }
+
+  const mixer = page.locator('.mixer-panel');
+  await expect(mixer).toHaveAttribute('data-playing', 'false');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '0');
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(mixer).toHaveAttribute('data-active-track-count', '6');
+});
+
+test('deselecting all tracks during loading cancels the original start', async ({ page }) => {
+  let releaseAudio;
+  const audioReady = new Promise((resolve) => { releaseAudio = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    await audioReady;
+    await route.continue();
+  });
+  await page.goto('/');
+  const requestedAudio = page.waitForRequest('**/audio/*.flac');
+  const loading = page.evaluate(() => window.__conductorDebug.session.startPlayback());
+  try {
+    await requestedAudio;
+    for (const track of await page.locator('.track-card').all()) await track.click();
+  } finally {
+    releaseAudio();
+    await loading;
+  }
+  const mixer = page.locator('.mixer-panel');
+  await expect(mixer).toHaveAttribute('data-playing', 'false');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '0');
+});
+
+test('an old piano rejoin cannot restart its MIDI counterpart after switching sources', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.track-card').first().click();
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  const mixer = page.locator('.mixer-panel');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '2');
+
+  let releasePiano;
+  const pianoReady = new Promise((resolve) => { releasePiano = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    await pianoReady;
+    await route.continue();
+  });
+  const requestedPiano = page.waitForRequest('**/audio/*.flac');
+  const rejoin = page.evaluate(() => window.__conductorDebug.session.toggleTrack('piano'));
+  const midiPianoStart = () => page.evaluate(() => window.__conductorDebug.session.engines.midi.active.get('piano'));
+  let startedAt;
+  try {
+    await requestedPiano;
+    await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+    await expect(page.locator('.track-card')).toHaveCount(6);
+    await page.getByRole('button', { name: '开始循环播放' }).click();
+    await expect(mixer).toHaveAttribute('data-active-track-count', '6');
+    startedAt = await midiPianoStart();
+  } finally {
+    releasePiano();
+    await rejoin;
+  }
+  expect(await midiPianoStart()).toBe(startedAt);
+});
+
+test('deselecting a pending piano lets the remaining tracks start even if its load fails', async ({ page }) => {
+  const isPiano = (url) => decodeURIComponent(new URL(url).pathname) === '/audio/工作室大钢琴.flac';
+  let releasePiano;
+  const pianoReady = new Promise((resolve) => { releasePiano = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    if (!isPiano(route.request().url())) return route.continue();
+    await pianoReady;
+    await route.abort('failed');
+  });
+  await page.goto('/');
+  const request = page.waitForRequest((item) => isPiano(item.url()));
+  const failure = page.waitForEvent('requestfailed', (item) => isPiano(item.url()));
+  const mixer = page.locator('.mixer-panel');
+  const starting = page.evaluate(() => window.__conductorDebug.session.startPlayback());
+  try {
+    await request;
+    await page.locator('.track-card').first().click();
+    await expect(mixer).toHaveAttribute('data-active-track-count', '2');
+  } finally {
+    releasePiano();
+    await failure;
+    await starting;
+  }
+  await expect(mixer).toHaveAttribute('data-playing', 'true');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '2');
+});
+
 test('passages are chosen per section and change on the bar line', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();

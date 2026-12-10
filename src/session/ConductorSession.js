@@ -202,6 +202,7 @@ export class ConductorSession {
     this.inferenceUiTick = 0;
     this.trail = [];
     this.countIn = 0;
+    this.playbackRun = null;
     /** A final cut-off waiting for the end of its bar (setTimeout id), or null. */
     this.cutoffTimer = null;
   }
@@ -254,6 +255,7 @@ export class ConductorSession {
     }
 
     if (this.state.isPlaying) this.stopPlayback(false);
+    this.playbackRun = null;
     this.ruleEngine.reset();
     const tracks = engine === 'midi' ? BIG_BAND_SECTIONS : TRACKS;
     this.transport.setDuration(LOOP_BY_ENGINE[engine]);
@@ -276,10 +278,11 @@ export class ConductorSession {
     });
     this.renderer.setVolume(this.params.volume);
     this.renderer.setTempo(this.params.tempo);
+    if (this.isBand) this.syncGuestPresence(this.participants.people === 2);
   }
 
   selectMidiPort(id) {
-    if (this.state.isPlaying) this.stopPlayback(false);
+    if (this.isBand && this.playbackRun) this.stopPlayback(false);
     this.engines.midi.selectPort(id);
     this.syncMidiPorts();
   }
@@ -288,7 +291,7 @@ export class ConductorSession {
     const midi = this.engines.midi;
     this.store.setState({ midiPorts: midi.listPorts(), midiPortId: midi.portId });
     if (this.state.engine === 'midi' && !midi.portId) {
-      if (this.state.isPlaying) this.stopPlayback(false);
+      if (this.playbackRun) this.stopPlayback(false);
       this.store.setState({ audioNotice: 'MIDI 端口已断开，请重新选择' });
     }
   }
@@ -416,24 +419,26 @@ export class ConductorSession {
 
   // ── big band: a second player ──────────────────────────────────────────
 
-  /**
-   * The guest takes the horns on the next bar line when they step up, and
-   * gives them back when they leave. In between, the height of their highest
-   * hand picks the horns' passage (low 1, middle 2, high 3; a fist rests
-   * them), once it has stayed there a moment.
-   */
-  followGuest({ joined, left, guest }, time) {
-    if (joined) {
-      this.enqueue({ ruleId: 'guest-join', quantize: 'bar', actions: [{ type: 'guestJoin' }] });
-      this.guestAsk = { level: GUEST_JOIN_LEVEL, target: null };
-      this.syncPendingRules();
+  /** Hand over the horns at the next bar based on who is currently tracked. */
+  syncGuestPresence(present) {
+    if (present === Boolean(this.guestAsk)) return;
+    this.scheduler.cancel('guest-join');
+    this.scheduler.cancel('guest-leave');
+    this.scheduler.cancel('guest-level');
+    this.guestAsk = present ? { level: GUEST_JOIN_LEVEL, target: null, active: false } : null;
+    if (present || this.band.guest) {
+      this.enqueue({
+        ruleId: present ? 'guest-join' : 'guest-leave',
+        quantize: this.isBand ? 'bar' : 'now',
+        actions: [{ type: present ? 'guestJoin' : 'guestLeave' }],
+      });
     }
-    if (left) {
-      this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
-      this.guestAsk = null;
-      this.syncPendingRules();
-      return;
-    }
+    this.syncPendingRules();
+  }
+
+  /** The guest's highest hand picks the horns' passage once it holds its height. */
+  followGuest({ people, guest }, time) {
+    this.syncGuestPresence(people === 2);
     const ask = this.guestAsk;
     if (!ask || !guest?.present) return;
     const level = guestLevelFor(guest, ask.level);
@@ -444,7 +449,10 @@ export class ConductorSession {
     } else if (time - ask.target.since >= GUEST_HOLD_MS) {
       ask.level = level;
       ask.target = null;
-      this.enqueue({ ruleId: 'guest-level', quantize: level === 0 ? 'beat' : 'bar', actions: [{ type: 'guestLevel', level }] });
+      if (ask.active) {
+        this.scheduler.cancel('guest-level');
+        this.enqueue({ ruleId: 'guest-level', quantize: level === 0 ? 'beat' : 'bar', actions: [{ type: 'guestLevel', level }] });
+      }
       this.syncPendingRules();
     }
   }
@@ -477,7 +485,7 @@ export class ConductorSession {
       this.store.setState({ audioNotice: '先启动摄像头，再用右手打一小节预备拍' });
       return;
     }
-    if (this.state.isPlaying) this.stopPlayback(true);
+    if (this.playbackRun) this.stopPlayback(true);
     this.countIn = 0;
     this.store.setState({ standby: true, countIn: 0, audioNotice: '' });
   }
@@ -514,51 +522,110 @@ export class ConductorSession {
 
   async togglePlayback() {
     const { selectedTrackIds, isPlaying } = this.state;
-    if (!selectedTrackIds.length) {
-      this.store.setState({ audioNotice: '至少选择一条音轨后才能播放' });
-      return;
-    }
     if (isPlaying) {
       this.stopPlayback(false);
+      return;
+    }
+    if (!selectedTrackIds.length) {
+      this.store.setState({ audioNotice: '至少选择一条音轨后才能播放' });
       return;
     }
     await this.startPlayback();
   }
 
+  /** Wait only for loads belonging to the current selection. */
+  async loadPlaybackTracks(renderer, run) {
+    const loads = new Map();
+    let selectedTrackIds;
+    let wake;
+    const unsubscribe = this.store.subscribe(() => {
+      if (this.playbackRun !== run || this.state.selectedTrackIds !== selectedTrackIds) wake?.();
+    });
+
+    try {
+      while (this.playbackRun === run) {
+        selectedTrackIds = this.state.selectedTrackIds;
+        if (!selectedTrackIds.length) return null;
+        for (const id of loads.keys()) {
+          if (!selectedTrackIds.includes(id)) loads.delete(id);
+        }
+        const selectedLoads = selectedTrackIds.map((id) => {
+          const existing = loads.get(id);
+          if (existing) return existing;
+
+          const load = { status: 'pending' };
+          loads.set(id, load);
+          renderer.load(id).then(
+            () => {
+              load.status = 'ready';
+              wake?.();
+            },
+            (error) => {
+              load.status = 'failed';
+              load.error = error;
+              wake?.();
+            },
+          );
+          return load;
+        });
+        const failure = selectedLoads.find(({ status }) => status === 'failed');
+        if (failure) throw failure.error;
+        if (selectedLoads.every(({ status }) => status === 'ready')) return selectedTrackIds;
+        await new Promise((resolve) => { wake = resolve; });
+      }
+      return null;
+    } finally {
+      wake = null;
+      unsubscribe();
+    }
+  }
+
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
-    if (this.state.isPlaying) return;
+    if (this.playbackRun) return;
+    const renderer = this.renderer;
+    // All asynchronous loads belong to this run until playback stops.
+    const run = {};
+    this.playbackRun = run;
     // A cut-off asked of an earlier performance must not end this one.
     this.cancelCutoff();
-    if (fromTop) this.transport.stop(this.renderer.now, true);
+    if (fromTop) this.transport.stop(renderer.now, true);
     this.store.setState({ audioNotice: this.isBand ? '' : '正在解析音轨…', standby: false });
     try {
-      await this.renderer.ready();
-      const trackIds = this.trackIds.filter((id) => this.state.selectedTrackIds.includes(id));
-      await Promise.all(trackIds.map((id) => this.renderer.load(id)));
+      await renderer.ready();
+      if (this.playbackRun !== run) return;
+      let trackIds;
+      do {
+        trackIds = await this.loadPlaybackTracks(renderer, run);
+        if (!trackIds || this.playbackRun !== run) return;
+      } while (trackIds !== this.state.selectedTrackIds);
 
-      const now = this.renderer.now;
+      const now = renderer.now;
       const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS);
       const position = this.transport.start(now, when);
-      trackIds.forEach((id) => this.renderer.start(id, position, when));
+      trackIds.forEach((id) => renderer.start(id, position, when));
 
       this.startPlayheadLoop();
       this.store.setState({
         isPlaying: true,
         audioNotice: '',
-        activeTrackIds: this.renderer.activeTrackIds(),
+        activeTrackIds: renderer.activeTrackIds(),
       });
       if (this.isBand) this.cadenzas.queue();
     } catch (error) {
+      if (this.playbackRun !== run) return;
       console.error(error);
-      this.transport.stop(this.renderer.now);
-      this.renderer.stopAll({ immediate: true });
+      this.transport.stop(renderer.now);
+      renderer.stopAll({ immediate: true });
       this.stopPlayheadLoop();
-      this.store.setState({ audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+      this.store.setState({ isPlaying: false, audioNotice: this.state.engine === 'midi' ? 'MIDI 端口不可用，请检查连接' : '音轨加载失败，请检查本地音频文件', activeTrackIds: [] });
+    } finally {
+      if (this.playbackRun === run && !this.state.isPlaying) this.playbackRun = null;
     }
   }
 
   stopPlayback(resetPosition = false) {
+    this.playbackRun = null;
     this.cancelCutoff();
     // Before the flush: a cadenza still waiting must not start now.
     this.cadenzas.abort();
@@ -643,26 +710,29 @@ export class ConductorSession {
 
     if (!enabled) {
       this.renderer.stop(trackId, { when });
-      if (nextSelected.length === 0 && this.state.isPlaying) this.stopPlayback(false);
+      if (nextSelected.length === 0 && this.playbackRun) this.stopPlayback(false);
       else this.store.setState({ activeTrackIds: this.renderer.activeTrackIds() });
       return;
     }
 
     if (!this.state.isPlaying) return;
 
-    const needsLoad = !this.renderer.isLoaded(trackId);
-    if (needsLoad) this.store.setState({ audioNotice: '正在载入音轨…' });
+    const renderer = this.renderer;
+    const run = this.playbackRun;
+    if (!renderer.isLoaded(trackId)) this.store.setState({ audioNotice: '正在载入音轨…' });
     try {
-      await this.renderer.ready();
-      await this.renderer.load(trackId);
-      // The user may have disarmed the track or stopped while it loaded.
-      if (!this.state.selectedTrackIds.includes(trackId) || !this.transport.running) return;
+      await renderer.ready();
+      if (this.playbackRun !== run) return;
+      await renderer.load(trackId);
+      if (this.playbackRun !== run || !this.state.selectedTrackIds.includes(trackId)) return;
+      if (renderer.activeTrackIds().includes(trackId)) return;
 
-      const now = this.renderer.now;
+      const now = renderer.now;
       const joinAt = Math.max(when ?? 0, now + JOIN_LEAD_SECONDS);
-      this.renderer.start(trackId, this.transport.positionAt(joinAt, now), joinAt);
-      this.store.setState({ audioNotice: '', activeTrackIds: this.renderer.activeTrackIds() });
+      renderer.start(trackId, this.transport.positionAt(joinAt, now), joinAt);
+      this.store.setState({ audioNotice: '', activeTrackIds: renderer.activeTrackIds() });
     } catch (error) {
+      if (this.playbackRun !== run || !this.state.selectedTrackIds.includes(trackId)) return;
       console.error(error);
       this.store.setState({ audioNotice: '音轨加载失败，请检查本地音频文件' });
     }
@@ -730,8 +800,11 @@ export class ConductorSession {
           this.applyBand(when);
           break;
         case 'guestJoin':
-          this.band.guest = { level: GUEST_JOIN_LEVEL };
-          this.applyBand(when);
+          if (this.guestAsk) {
+            this.guestAsk.active = true;
+            this.band.guest = { level: this.guestAsk.level };
+            this.applyBand(when);
+          }
           break;
         case 'guestLevel':
           if (this.band.guest) this.band.guest = { level: action.level };
@@ -773,7 +846,7 @@ export class ConductorSession {
       if (action.type === 'setLevel') pendingLevels[action.track] = action.level;
       if (action.type === 'releaseLevel') pendingLevels[action.track] = TIERS[this.band.tier].levels[action.track];
       if (action.type === 'guestJoin' || action.type === 'guestLevel') {
-        GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = action.level ?? GUEST_JOIN_LEVEL; });
+        GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = action.level ?? this.guestAsk?.level ?? GUEST_JOIN_LEVEL; });
       }
       if (action.type === 'guestLeave') {
         GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = this.band.pins[id] ?? TIERS[this.band.tier].levels[id]; });
@@ -862,8 +935,7 @@ export class ConductorSession {
     this.trail = [];
     this.sides.reset();
     this.participants.reset();
-    if (this.band.guest || this.guestAsk) this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
-    this.guestAsk = null;
+    this.syncGuestPresence(false);
     this.store.setState({ people: 1 });
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // Mid-performance the band keeps the tempo it was last given; a sudden jump
@@ -886,6 +958,7 @@ export class ConductorSession {
     const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
     this.drawOverlay(result.hands, frame, people.guest?.hands ?? []);
     if (this.isBand) this.followGuest(people, raw.timestamp);
+    else if (people.left) this.syncGuestPresence(false);
     const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
     intents.forEach((intent) => this.enqueue(intent));
@@ -1107,6 +1180,7 @@ export class ConductorSession {
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
   dispose() {
+    this.playbackRun = null;
     this.cancelCutoff();
     if (this.take) {
       clearInterval(this.takeTimer);
