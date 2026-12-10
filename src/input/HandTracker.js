@@ -1,5 +1,7 @@
 import { createLandmarker, serializeResult } from './createLandmarker.js';
 
+const MAX_GESTURE_FRAMES = 1800;
+
 const handSide = (label, swap) => {
   const isLeft = label.toLowerCase().includes('left');
   return isLeft !== swap ? 'left' : 'right';
@@ -31,32 +33,47 @@ export class HandTracker {
     this.frameHandle = 0;
     this.recording = null;
     this.recordingStartedAt = 0;
+    this.onRecordingLimit = null;
   }
 
   /** Load the model. Resolves to the backend in use: 'worker' | 'main-thread'. */
-  async init() {
+  async init(signal) {
+    signal.throwIfAborted();
     if (this.backend) return this.backend;
     try {
-      await this.initWorker();
+      await this.initWorker(signal);
+      signal.throwIfAborted();
       this.backend = 'worker';
     } catch (error) {
+      signal.throwIfAborted();
       console.warn('[HandTracker] worker unavailable, using main thread:', error);
-      this.worker?.terminate();
-      this.worker = null;
-      this.landmarker = await createLandmarker(this.config);
+      const landmarker = await createLandmarker(this.config);
+      if (signal.aborted) {
+        landmarker.close();
+        signal.throwIfAborted();
+      }
+      this.landmarker = landmarker;
       this.backend = 'main-thread';
     }
     return this.backend;
   }
 
-  initWorker() {
+  initWorker(signal) {
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./handTracker.worker.js', import.meta.url), { type: 'module' });
       this.worker = worker;
-      const fail = (error) => reject(error instanceof Error ? error : new Error(error?.message || 'worker error'));
+      const fail = (error) => {
+        signal.removeEventListener('abort', cancel);
+        worker.terminate();
+        if (this.worker === worker) this.worker = null;
+        reject(error instanceof Error ? error : new Error(error?.message || 'worker error'));
+      };
+      const cancel = () => fail(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
       worker.onerror = fail;
       worker.onmessage = ({ data }) => {
         if (data.type === 'ready') {
+          signal.removeEventListener('abort', cancel);
           worker.onerror = (event) => console.error('[HandTracker] worker error', event);
           worker.onmessage = ({ data: message }) => this.handleWorkerMessage(message);
           resolve();
@@ -64,7 +81,11 @@ export class HandTracker {
           fail(new Error(data.message));
         }
       };
-      worker.postMessage({ type: 'init', config: this.config });
+      try {
+        worker.postMessage({ type: 'init', config: this.config });
+      } catch (error) {
+        fail(error);
+      }
     });
   }
 
@@ -163,19 +184,25 @@ export class HandTracker {
       side: handSide(handedness[index] ?? '', this.config.swapHandedness),
     }));
     const frame = { timestamp, hands, inferenceMs, backend: this.backend };
-    if (this.recording && timestamp >= this.recordingStartedAt) this.recording.push({ timestamp, hands });
+    const frames = this.recording;
+    if (frames && timestamp >= this.recordingStartedAt && frames.length < MAX_GESTURE_FRAMES) {
+      frames.push({ timestamp, hands });
+      if (frames.length === MAX_GESTURE_FRAMES) this.onRecordingLimit?.();
+    }
     this.onResult(frame);
   }
 
   /** Debug: capture normalized frames for offline replay in unit tests. */
-  startRecording() {
+  startRecording(onLimit = null) {
     this.recording = [];
     this.recordingStartedAt = performance.now();
+    this.onRecordingLimit = onLimit;
   }
 
   stopRecording() {
     const frames = this.recording ?? [];
     this.recording = null;
+    this.onRecordingLimit = null;
     return frames;
   }
 }

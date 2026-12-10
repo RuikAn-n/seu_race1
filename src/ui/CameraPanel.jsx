@@ -23,6 +23,7 @@ const selectArmingRule = (state) => state.armingRule;
 const selectArmingProgress = (state) => state.armingProgress;
 const selectRecording = (state) => state.recording;
 const selectGestureRecordingAvailable = (state) => state.gestureRecordingAvailable;
+const selectGestureRecordingLimited = (state) => state.gestureRecordingLimited;
 const selectTooClose = (state) => state.tooClose;
 const selectPeople = (state) => state.people;
 const selectGuest = (state) => state.guest;
@@ -113,6 +114,7 @@ export function CameraPanel() {
   const band = useSessionState(selectEngine) === 'midi';
   const recording = useSessionState(selectRecording);
   const gestureRecordingAvailable = useSessionState(selectGestureRecordingAvailable);
+  const gestureRecordingLimited = useSessionState(selectGestureRecordingLimited);
   const tooClose = useSessionState(selectTooClose);
   const people = useSessionState(selectPeople);
   const guest = useSessionState(selectGuest);
@@ -123,12 +125,15 @@ export function CameraPanel() {
     if (!frames) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(frames)], { type: 'application/json' }));
     const link = Object.assign(document.createElement('a'), { href: url, download: `conducting-${Date.now()}.json` });
+    document.body.append(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
+  const cameraOpen = cameraState === 'ready' || cameraState === 'loading';
   const toggleCamera = () =>
-    cameraState === 'ready'
+    cameraOpen
       ? session.stopCamera()
       : session.startCamera(videoRef.current, canvasRef.current);
 
@@ -176,21 +181,25 @@ export function CameraPanel() {
 
       <div className="camera-actions">
         <button
-          className={`primary-button ${cameraState === 'ready' ? 'is-active' : ''}`}
+          className={`primary-button ${cameraOpen ? 'is-active' : ''}`}
           type="button"
           onClick={toggleCamera}
-          disabled={cameraState === 'loading'}
         >
-          {cameraState === 'ready' ? <CameraOff size={16} /> : <Camera size={16} />}
-          {cameraState === 'loading' ? '正在连接…' : cameraState === 'ready' ? '关闭摄像头' : '启动摄像头'}
+          {cameraOpen ? <CameraOff size={16} /> : <Camera size={16} />}
+          {cameraState === 'loading' ? '取消摄像头启动' : cameraOpen ? '关闭摄像头' : '启动摄像头'}
         </button>
         {(cameraState === 'ready' || gestureRecordingAvailable) && (
           <button className={`ghost-button ${recording ? 'is-active' : ''}`} type="button" onClick={toggleRecording} title="把识别到的手部轨迹存成文件，用来按你的真实动作调校识别">
             {recording ? '停止并保存' : gestureRecordingAvailable ? '保存手势数据' : '录制手势数据'}
           </button>
         )}
+        {gestureRecordingAvailable && (
+          <button className="ghost-button" type="button" onClick={() => session.discardGestureRecording()}>
+            丢弃这段手势数据
+          </button>
+        )}
         <div className={`camera-note ${band && tooClose ? 'is-warning' : ''}`}>
-          {band && tooClose
+          {gestureRecordingLimited ? <span role="status">已达到手势录制上限</span> : band && tooClose
             ? '手离摄像头太近了：打拍时手会冲出画面、被拍糊。请后退到上半身都在画面里。'
             : band
             ? '手势要停住约半秒才生效，进度条走满即发出；移动中的手不会触发。没有摄像头时可以直接点按各组。'

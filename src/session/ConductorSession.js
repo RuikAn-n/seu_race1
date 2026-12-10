@@ -30,6 +30,7 @@ const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
 /** Longest take kept in memory (seconds). */
 const MAX_TAKE_SECONDS = 300;
+const MAX_GESTURE_RECORDING_MS = 60_000;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
@@ -83,6 +84,7 @@ const initialState = () => ({
   countIn: 0,
   recording: false,
   gestureRecordingAvailable: false,
+  gestureRecordingLimited: false,
   // A take of the performance being recorded for download, and how long so far.
   takeRecording: false,
   takeSeconds: 0,
@@ -193,8 +195,8 @@ export class ConductorSession {
     this.participants = createParticipants();
     this.guestAsk = null;
     this.tracker = new HandTracker(HAND_TRACKING);
-    this.trackerInit = null;
     this.savedGestureFrames = null;
+    this.gestureRecordingTimer = null;
 
     this.cameraRequest = null;
     this.stream = null;
@@ -834,10 +836,7 @@ export class ConductorSession {
       if (request.signal.aborted) return;
 
       if (!this.tracker.backend) this.store.setState({ modelState: 'loading' });
-      const init = (this.trackerInit ??= this.tracker.init());
-      const backend = await init.finally(() => {
-        if (this.trackerInit === init) this.trackerInit = null;
-      });
+      const backend = await this.tracker.init(request.signal);
       if (request.signal.aborted) return;
 
       this.store.setState({
@@ -864,8 +863,7 @@ export class ConductorSession {
   stopCamera({ disconnected = false } = {}) {
     this.tracker.stop();
     this.releaseStream();
-    const frames = this.tracker.stopRecording();
-    if (this.state.recording && frames.length) this.savedGestureFrames = frames;
+    this.finishGestureRecording();
     this.clearOverlay();
     this.features.reset();
     this.inferenceUiTick = 0;
@@ -875,8 +873,6 @@ export class ConductorSession {
       modelState: this.tracker.backend ? 'ready' : 'idle',
       handState: { left: false, right: false, count: 0 },
       gestureLabel: disconnected ? '请重新连接摄像头' : '等待摄像头',
-      recording: false,
-      gestureRecordingAvailable: Boolean(this.savedGestureFrames),
       inferenceMs: null,
       tooClose: false,
       rightSpeed: 0,
@@ -1126,16 +1122,36 @@ export class ConductorSession {
 
   /** Start collecting landmarks, or return the completed recording for download. */
   toggleRecording() {
-    if (this.state.recording || this.savedGestureFrames) {
-      const frames = this.state.recording ? this.tracker.stopRecording() : this.savedGestureFrames;
-      this.savedGestureFrames = null;
-      this.store.setState({ recording: false, gestureRecordingAvailable: false });
-      return frames;
+    if (this.state.recording) {
+      this.finishGestureRecording();
+      return this.savedGestureFrames;
     }
+    if (this.savedGestureFrames) return this.savedGestureFrames;
     if (this.state.cameraState !== 'ready') return null;
-    this.tracker.startRecording();
-    this.store.setState({ recording: true });
+    const stopAtLimit = () => this.finishGestureRecording(true);
+    this.tracker.startRecording(stopAtLimit);
+    this.gestureRecordingTimer = setTimeout(stopAtLimit, MAX_GESTURE_RECORDING_MS);
+    this.store.setState({ recording: true, gestureRecordingLimited: false });
     return null;
+  }
+
+  finishGestureRecording(limited = false) {
+    clearTimeout(this.gestureRecordingTimer);
+    this.gestureRecordingTimer = null;
+    const frames = this.tracker.stopRecording();
+    if (!this.state.recording) return;
+    this.savedGestureFrames = frames.length ? frames : null;
+    this.store.setState({
+      recording: false,
+      gestureRecordingAvailable: Boolean(this.savedGestureFrames),
+      gestureRecordingLimited: limited,
+    });
+  }
+
+  discardGestureRecording() {
+    if (this.state.recording) return;
+    this.savedGestureFrames = null;
+    this.store.setState({ gestureRecordingAvailable: false, gestureRecordingLimited: false });
   }
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
@@ -1148,8 +1164,9 @@ export class ConductorSession {
       this.take = null;
     }
     this.releaseStream();
+    clearTimeout(this.gestureRecordingTimer);
+    this.gestureRecordingTimer = null;
     this.tracker.dispose();
-    this.trackerInit = null;
     this.savedGestureFrames = null;
     this.scheduler.dispose();
     this.stopPlayheadLoop();

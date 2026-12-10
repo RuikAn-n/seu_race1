@@ -88,5 +88,44 @@ test('closing the camera keeps a stopped gesture recording available after reope
   const frames = JSON.parse(readFileSync(await file.path(), 'utf8'));
   expect(frames.length).toBeGreaterThan(0);
   expect(frames.every(({ timestamp }) => timestamp < reopeningAt)).toBe(true);
+  await expect(save).toBeEnabled();
+  const retry = page.waitForEvent('download');
+  await save.click();
+  expect(JSON.parse(readFileSync(await (await retry).path(), 'utf8'))).toEqual(frames);
+  await page.getByRole('button', { name: '丢弃这段手势数据' }).click();
   await expect(record).toBeVisible();
+});
+
+test('a connected camera can be closed while its model is still loading', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    const tracker = window.__conductorDebug.session.tracker;
+    tracker.init = () => new Promise((resolve) => { window.__modelReady = resolve; });
+  });
+  const start = page.getByRole('button', { name: '启动摄像头' });
+  await start.click();
+  await page.waitForFunction(() => typeof window.__modelReady === 'function');
+  const video = page.locator('video');
+  await expect(video).not.toHaveJSProperty('srcObject', null);
+  const cancel = page.getByRole('button', { name: '取消摄像头启动' });
+  await expect(cancel).toBeEnabled();
+  await cancel.click();
+  await expect(video).toHaveJSProperty('srcObject', null);
+  await expect(page.locator('.connection-state')).toHaveText('摄像头未连接');
+  await page.evaluate(() => window.__modelReady('worker'));
+  await expect(start).toBeEnabled();
+});
+
+test('a long gesture capture stops automatically and leaves a download', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: '启动摄像头' }).click();
+  await expect(page.locator('.connection-state')).toHaveText('实时识别中', { timeout: 25_000 });
+  await page.clock.install();
+  await page.getByRole('button', { name: '录制手势数据' }).click();
+  await page.waitForFunction(() => window.__conductorDebug.session.tracker.recording?.length > 0);
+  await page.clock.fastForward(60_000);
+  await expect(page.getByText('已达到手势录制上限')).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存手势数据', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '停止并保存' })).toHaveCount(0);
 });
