@@ -26,10 +26,11 @@ export class HandTracker {
     this.video = null;
     this.onResult = null;
     this.running = false;
-    this.inFlight = false;
+    this.inFlight = null;
     this.lastTimestamp = -1;
     this.frameHandle = 0;
     this.recording = null;
+    this.recordingStartedAt = 0;
   }
 
   /** Load the model. Resolves to the backend in use: 'worker' | 'main-thread'. */
@@ -68,32 +69,34 @@ export class HandTracker {
   }
 
   handleWorkerMessage(message) {
+    if (message.timestamp !== this.inFlight) return;
+    this.inFlight = null;
     if (message.type === 'result') {
-      this.inFlight = false;
       this.emit(message, message.inferenceMs);
     } else if (message.type === 'frame-error') {
-      this.inFlight = false;
       console.warn('[HandTracker] frame failed:', message.message);
     }
   }
 
   start(video, onResult) {
+    this.stop();
     this.video = video;
     this.onResult = onResult;
     this.running = true;
-    this.inFlight = false;
-    this.lastTimestamp = -1;
     this.scheduleNext();
   }
 
   stop() {
     this.running = false;
     this.cancelNext();
+    this.inFlight = null;
+    this.video = null;
     this.onResult = null;
   }
 
   dispose() {
     this.stop();
+    this.stopRecording();
     this.worker?.terminate();
     this.worker = null;
     this.landmarker?.close();
@@ -123,23 +126,24 @@ export class HandTracker {
     if (!this.running) return;
     const video = this.video;
 
-    if (!this.inFlight && video && video.readyState >= 2 && video.videoWidth) {
+    if (this.inFlight == null && video && video.readyState >= 2 && video.videoWidth) {
       // MediaPipe requires strictly increasing timestamps in VIDEO mode.
       const timestamp = Math.max(performance.now(), this.lastTimestamp + 0.001);
       this.lastTimestamp = timestamp;
 
       if (this.backend === 'worker') {
-        this.inFlight = true;
+        this.inFlight = timestamp;
         try {
           const bitmap = await createImageBitmap(video);
-          if (!this.running || !this.worker) {
+          // A capture may finish after this camera has been closed or reopened.
+          if (this.inFlight !== timestamp) {
             bitmap.close();
-            this.inFlight = false;
             return;
           }
           this.worker.postMessage({ type: 'frame', bitmap, timestamp }, [bitmap]);
         } catch (error) {
-          this.inFlight = false;
+          if (this.inFlight !== timestamp) return;
+          this.inFlight = null;
           console.warn('[HandTracker] could not capture frame:', error);
         }
       } else if (this.landmarker) {
@@ -159,13 +163,14 @@ export class HandTracker {
       side: handSide(handedness[index] ?? '', this.config.swapHandedness),
     }));
     const frame = { timestamp, hands, inferenceMs, backend: this.backend };
-    if (this.recording) this.recording.push({ timestamp, hands });
+    if (this.recording && timestamp >= this.recordingStartedAt) this.recording.push({ timestamp, hands });
     this.onResult(frame);
   }
 
   /** Debug: capture normalized frames for offline replay in unit tests. */
   startRecording() {
     this.recording = [];
+    this.recordingStartedAt = performance.now();
   }
 
   stopRecording() {

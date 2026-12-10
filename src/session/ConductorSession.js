@@ -82,6 +82,7 @@ const initialState = () => ({
   standby: false,
   countIn: 0,
   recording: false,
+  gestureRecordingAvailable: false,
   // A take of the performance being recorded for download, and how long so far.
   takeRecording: false,
   takeSeconds: 0,
@@ -192,7 +193,10 @@ export class ConductorSession {
     this.participants = createParticipants();
     this.guestAsk = null;
     this.tracker = new HandTracker(HAND_TRACKING);
+    this.trackerInit = null;
+    this.savedGestureFrames = null;
 
+    this.cameraRequest = null;
     this.stream = null;
     this.video = null;
     this.canvas = null;
@@ -800,6 +804,8 @@ export class ConductorSession {
       return;
     }
 
+    const request = new AbortController();
+    this.cameraRequest = request;
     this.store.setState({ cameraState: 'loading', cameraMessage: '正在连接摄像头', audioNotice: '' });
     this.video = video;
     this.canvas = canvas;
@@ -811,12 +817,28 @@ export class ConductorSession {
         video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 60 } },
         audio: false,
       });
+      if (request.signal.aborted) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       this.stream = stream;
+      const tracks = stream.getVideoTracks();
+      const disconnected = () => this.stopCamera({ disconnected: true });
+      tracks.forEach((track) => track.addEventListener('ended', disconnected, { signal: request.signal }));
+      if (!tracks.length || tracks.some((track) => track.readyState === 'ended')) {
+        disconnected();
+        return;
+      }
       video.srcObject = stream;
       await video.play();
+      if (request.signal.aborted) return;
 
       if (!this.tracker.backend) this.store.setState({ modelState: 'loading' });
-      const backend = await this.tracker.init();
+      const init = (this.trackerInit ??= this.tracker.init());
+      const backend = await init.finally(() => {
+        if (this.trackerInit === init) this.trackerInit = null;
+      });
+      if (request.signal.aborted) return;
 
       this.store.setState({
         modelState: 'ready',
@@ -827,6 +849,7 @@ export class ConductorSession {
       });
       this.tracker.start(video, (frame) => this.handleHandFrame(frame));
     } catch (error) {
+      if (request.signal.aborted) return;
       console.error(error);
       this.releaseStream();
       this.store.setState({
@@ -838,16 +861,24 @@ export class ConductorSession {
     }
   }
 
-  stopCamera() {
+  stopCamera({ disconnected = false } = {}) {
     this.tracker.stop();
     this.releaseStream();
+    const frames = this.tracker.stopRecording();
+    if (this.state.recording && frames.length) this.savedGestureFrames = frames;
     this.clearOverlay();
     this.features.reset();
+    this.inferenceUiTick = 0;
     this.store.setState({
-      cameraState: 'idle',
-      cameraMessage: '摄像头未连接',
+      cameraState: disconnected ? 'error' : 'idle',
+      cameraMessage: disconnected ? '摄像头已断开，请重新连接' : '摄像头未连接',
+      modelState: this.tracker.backend ? 'ready' : 'idle',
       handState: { left: false, right: false, count: 0 },
-      gestureLabel: '等待摄像头',
+      gestureLabel: disconnected ? '请重新连接摄像头' : '等待摄像头',
+      recording: false,
+      gestureRecordingAvailable: Boolean(this.savedGestureFrames),
+      inferenceMs: null,
+      tooClose: false,
       rightSpeed: 0,
       beatBpm: null,
       activeRules: '',
@@ -872,6 +903,8 @@ export class ConductorSession {
   }
 
   releaseStream() {
+    this.cameraRequest?.abort();
+    this.cameraRequest = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     if (this.video) this.video.srcObject = null;
@@ -1091,18 +1124,18 @@ export class ConductorSession {
     };
   }
 
-  /**
-   * Record what the camera sees of the hands, for tuning the recognisers
-   * against real conducting. Second call stops and returns the frames.
-   */
+  /** Start collecting landmarks, or return the completed recording for download. */
   toggleRecording() {
-    if (!this.state.recording) {
-      this.tracker.startRecording();
-      this.store.setState({ recording: true });
-      return null;
+    if (this.state.recording || this.savedGestureFrames) {
+      const frames = this.state.recording ? this.tracker.stopRecording() : this.savedGestureFrames;
+      this.savedGestureFrames = null;
+      this.store.setState({ recording: false, gestureRecordingAvailable: false });
+      return frames;
     }
-    this.store.setState({ recording: false });
-    return this.tracker.stopRecording();
+    if (this.state.cameraState !== 'ready') return null;
+    this.tracker.startRecording();
+    this.store.setState({ recording: true });
+    return null;
   }
 
   /** Idempotent; the session can be used again afterwards (React StrictMode). */
@@ -1114,8 +1147,10 @@ export class ConductorSession {
       void this.take.audio?.stop();
       this.take = null;
     }
-    this.tracker.dispose();
     this.releaseStream();
+    this.tracker.dispose();
+    this.trackerInit = null;
+    this.savedGestureFrames = null;
     this.scheduler.dispose();
     this.stopPlayheadLoop();
     this.transport.stop(this.renderer.now);

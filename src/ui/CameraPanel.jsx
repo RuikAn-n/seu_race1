@@ -22,6 +22,7 @@ const selectLeftPose = (state) => state.leftPose;
 const selectArmingRule = (state) => state.armingRule;
 const selectArmingProgress = (state) => state.armingProgress;
 const selectRecording = (state) => state.recording;
+const selectGestureRecordingAvailable = (state) => state.gestureRecordingAvailable;
 const selectTooClose = (state) => state.tooClose;
 const selectPeople = (state) => state.people;
 const selectGuest = (state) => state.guest;
@@ -111,6 +112,7 @@ export function CameraPanel() {
   const beatBpm = useSessionState(selectBeatBpm);
   const band = useSessionState(selectEngine) === 'midi';
   const recording = useSessionState(selectRecording);
+  const gestureRecordingAvailable = useSessionState(selectGestureRecordingAvailable);
   const tooClose = useSessionState(selectTooClose);
   const people = useSessionState(selectPeople);
   const guest = useSessionState(selectGuest);
@@ -182,9 +184,9 @@ export function CameraPanel() {
           {cameraState === 'ready' ? <CameraOff size={16} /> : <Camera size={16} />}
           {cameraState === 'loading' ? '正在连接…' : cameraState === 'ready' ? '关闭摄像头' : '启动摄像头'}
         </button>
-        {cameraState === 'ready' && (
+        {(cameraState === 'ready' || gestureRecordingAvailable) && (
           <button className={`ghost-button ${recording ? 'is-active' : ''}`} type="button" onClick={toggleRecording} title="把识别到的手部轨迹存成文件，用来按你的真实动作调校识别">
-            {recording ? '停止并保存' : '录制手势数据'}
+            {recording ? '停止并保存' : gestureRecordingAvailable ? '保存手势数据' : '录制手势数据'}
           </button>
         )}
         <div className={`camera-note ${band && tooClose ? 'is-warning' : ''}`}>
