@@ -450,6 +450,7 @@ export class ConductorSession {
       ask.level = level;
       ask.target = null;
       if (ask.active) {
+        this.scheduler.cancel('guest-level');
         this.enqueue({ ruleId: 'guest-level', quantize: level === 0 ? 'beat' : 'bar', actions: [{ type: 'guestLevel', level }] });
       }
       this.syncPendingRules();
@@ -532,6 +533,53 @@ export class ConductorSession {
     await this.startPlayback();
   }
 
+  /** Wait only for loads belonging to the current selection. */
+  async loadPlaybackTracks(renderer, run) {
+    const loads = new Map();
+    let selectedTrackIds;
+    let wake;
+    const unsubscribe = this.store.subscribe(() => {
+      if (this.playbackRun !== run || this.state.selectedTrackIds !== selectedTrackIds) wake?.();
+    });
+
+    try {
+      while (this.playbackRun === run) {
+        selectedTrackIds = this.state.selectedTrackIds;
+        if (!selectedTrackIds.length) return null;
+        for (const id of loads.keys()) {
+          if (!selectedTrackIds.includes(id)) loads.delete(id);
+        }
+        const selectedLoads = selectedTrackIds.map((id) => {
+          const existing = loads.get(id);
+          if (existing) return existing;
+
+          const load = { status: 'pending' };
+          loads.set(id, load);
+          renderer.load(id).then(
+            () => {
+              load.status = 'ready';
+              wake?.();
+            },
+            (error) => {
+              load.status = 'failed';
+              load.error = error;
+              wake?.();
+            },
+          );
+          return load;
+        });
+        const failure = selectedLoads.find(({ status }) => status === 'failed');
+        if (failure) throw failure.error;
+        if (selectedLoads.every(({ status }) => status === 'ready')) return selectedTrackIds;
+        await new Promise((resolve) => { wake = resolve; });
+      }
+      return null;
+    } finally {
+      wake = null;
+      unsubscribe();
+    }
+  }
+
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
     if (this.playbackRun) return;
@@ -548,10 +596,8 @@ export class ConductorSession {
       if (this.playbackRun !== run) return;
       let trackIds;
       do {
-        trackIds = this.state.selectedTrackIds;
-        if (!trackIds.length) return;
-        await Promise.all(trackIds.map((id) => renderer.load(id)));
-        if (this.playbackRun !== run) return;
+        trackIds = await this.loadPlaybackTracks(renderer, run);
+        if (!trackIds || this.playbackRun !== run) return;
       } while (trackIds !== this.state.selectedTrackIds);
 
       const now = renderer.now;

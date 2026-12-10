@@ -143,11 +143,8 @@ test('a replacement guest takes over at the entry level after a source switch', 
   await expect(trumpets).toHaveAttribute('data-level', '2');
 });
 
-test('a held fist before guest takeover is applied at the handover', async ({ page }) => {
-  await page.addInitScript(setup);
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
-  await page.evaluate(() => {
+const useControlledAudioClock = (page) =>
+  page.evaluate(() => {
     const { session } = window.__conductorDebug;
     let now = 100;
     session.engines.midi.clock = () => now;
@@ -156,6 +153,12 @@ test('a held fist before guest takeover is applied at the handover', async ({ pa
       session.scheduler.tick();
     };
   });
+
+test('a held fist before guest takeover is applied at the handover', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await useControlledAudioClock(page);
   await page.getByRole('button', { name: '开始循环播放' }).click();
   await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
   await page.evaluate((hands) => {
@@ -168,4 +171,28 @@ test('a held fist before guest takeover is applied at the handover', async ({ pa
 
   await expect(page.locator('.is-guest')).toHaveCount(3);
   await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '0');
+});
+
+test('the guest’s newer fist cancels an older pending level change', async ({ page }) => {
+  await page.addInitScript(setup);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await useControlledAudioClock(page);
+  await page.evaluate((hands) => window.__show(hands, 600), CONDUCTOR);
+  await page.evaluate((hands) => window.__show(hands, 1200), DUET);
+  await expect(page.locator('.is-guest')).toHaveCount(3);
+  await page.getByRole('button', { name: '开始循环播放' }).click();
+  await expect(page.locator('.mixer-panel')).toHaveAttribute('data-playing', 'true');
+
+  await page.evaluate((hands) => {
+    window.__stepAudio(0.1);
+    window.__show([...hands, [0.8, 0.12], [0.9, 0.12]], 650);
+    window.__stepAudio(0.7);
+    window.__show([...hands, [0.85, 0.30, 'fist']], 650);
+    window.__stepAudio(1.31);
+  }, CONDUCTOR);
+  const trumpets = page.locator('.zone[data-zone="trumpets"]');
+  await expect(trumpets).toHaveAttribute('data-level', '0');
+  await page.evaluate(() => window.__stepAudio(2.65));
+  await expect(trumpets).toHaveAttribute('data-level', '0');
 });

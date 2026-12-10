@@ -179,6 +179,33 @@ test('an old piano rejoin cannot restart its MIDI counterpart after switching so
   expect(await midiPianoStart()).toBe(startedAt);
 });
 
+test('deselecting a pending piano lets the remaining tracks start even if its load fails', async ({ page }) => {
+  const isPiano = (url) => decodeURIComponent(new URL(url).pathname) === '/audio/工作室大钢琴.flac';
+  let releasePiano;
+  const pianoReady = new Promise((resolve) => { releasePiano = resolve; });
+  await page.route('**/audio/*.flac', async (route) => {
+    if (!isPiano(route.request().url())) return route.continue();
+    await pianoReady;
+    await route.abort('failed');
+  });
+  await page.goto('/');
+  const request = page.waitForRequest((item) => isPiano(item.url()));
+  const failure = page.waitForEvent('requestfailed', (item) => isPiano(item.url()));
+  const mixer = page.locator('.mixer-panel');
+  const starting = page.evaluate(() => window.__conductorDebug.session.startPlayback());
+  try {
+    await request;
+    await page.locator('.track-card').first().click();
+    await expect(mixer).toHaveAttribute('data-active-track-count', '2');
+  } finally {
+    releasePiano();
+    await failure;
+    await starting;
+  }
+  await expect(mixer).toHaveAttribute('data-playing', 'true');
+  await expect(mixer).toHaveAttribute('data-active-track-count', '2');
+});
+
 test('passages are chosen per section and change on the bar line', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
