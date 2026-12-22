@@ -1,6 +1,6 @@
 import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CONDUCTING, HAND_TRACKING, LOOP_SECONDS, PARAMS, PROJECT, TRACKS } from '../config/project.js';
-import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, TIERS, tierFor } from '../config/bigBand.js';
+import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, DRUM_CHANNEL, MAX_LEVEL, SWING_BPM, TIERS, tierFor } from '../config/bigBand.js';
 import { createFeatureExtractor } from '../features/handFeatures.js';
 import { createSideStabiliser } from '../features/handSides.js';
 import { createParticipants, guestLevelFor } from '../features/participants.js';
@@ -15,7 +15,11 @@ import { StemRenderer } from '../renderers/StemRenderer.js';
 import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
 import { Scheduler } from '../scheduler/Scheduler.js';
-import { BAND_EVENTS, CHORUS_BEATS, DRUM, variantOf } from '../score/bigBandScore.js';
+import { BAND_EVENTS, CHORUS_BEATS, DRUM, SWING, variantOf } from '../score/bigBandScore.js';
+import { AMPLE_BASS } from '../score/ampleBass.js';
+import { BandReactions, HORNS, cuePosition, guestLevels } from './BandReactions.js';
+import { performanceControls } from '../score/dynamics.js';
+import { liveMix } from '../score/mix.js';
 import { KEYS, SCENES, keyById, nextKey } from '../score/form.js';
 import { secondsPerBeat } from '../transport/musicalTime.js';
 import { Transport } from '../transport/Transport.js';
@@ -25,7 +29,6 @@ const START_LEAD_SECONDS = 0.03;
 const JOIN_LEAD_SECONDS = 0.02;
 const PLAYHEAD_UI_INTERVAL_MS = 40;
 const TRAIL_LENGTH = 26;
-const SWING = 0.62;
 const PARAM_UI_THRESHOLD = 0.006;
 const METER_UI_THRESHOLD = 0.008;
 /** Longest take kept in memory (seconds). */
@@ -33,6 +36,7 @@ const MAX_TAKE_SECONDS = 300;
 
 const SECTION_IDS = BIG_BAND_SECTIONS.map((section) => section.id);
 const SPB = secondsPerBeat(PROJECT.bpm);
+const tempoFor = (engine) => engine === 'midi' ? SWING_BPM / PROJECT.bpm : PARAMS.tempo.initial;
 
 const initialBand = () => ({ scene: SCENES[0].id, tier: tierFor(PARAMS.energy.initial, null), pins: {}, key: KEYS[0].id, guest: null });
 const isKeyChange = (action) => action.type === 'setKey' || action.type === 'nextKey';
@@ -42,18 +46,21 @@ const pendingKeyOf = (key, actions) => {
   if (!changes.length) return null;
   return changes.reduce((current, action) => (action.type === 'setKey' ? keyById(action.key).id : nextKey(current)), key);
 };
-/**
- * A second player beside the conductor leads the horns: the three wind
- * sections, whose passages give the band its counterlines. They come in on
- * GUEST_JOIN_LEVEL, the answering riffs and counterlines, so a second person
- * stepping up is heard at once as a second voice against the band.
- */
-export const GUEST_SECTIONS = ['saxes', 'trumpets', 'trombones'];
+export const GUEST_SECTIONS = HORNS;
 const GUEST_JOIN_LEVEL = 2;
-/** How long the guest's hand must stay at a new height before the horns follow. */
-const GUEST_HOLD_MS = 500;
-const levelsOf = ({ tier, pins, guest }) =>
-  Object.fromEntries(SECTION_IDS.map((id) => [id, guest && GUEST_SECTIONS.includes(id) ? guest.level : pins[id] ?? TIERS[tier].levels[id]]));
+const GUEST_HOLD_MS = 260;
+const guestHold = (level) => level === 0 ? 180 : GUEST_HOLD_MS;
+const GUEST_FOCUS = { point: 'saxes', two: 'trumpets', three: 'trombones' };
+const guestLead = (scene, focus) => scene === 'S' && focus === 'saxes' ? 'trombones' : focus;
+// At a shared downbeat, select the harmony and instrumentation before
+// writing a cue for either conductor. A cue in the old scene would be lost.
+const DOWNBEAT_PRIORITY = {
+  endCadenza: 5, setKey: 4, nextKey: 4, setScene: 4, startCadenza: 3,
+  setTier: 2, releaseAll: 2, guestJoin: 1, guestLevel: 1, guestLeave: 1,
+};
+const levelsOf = ({ tier, pins, guest, scene }) => ({
+  ...TIERS[tier].levels, ...pins, ...(guest ? guestLevels({ ...guest, focus: guestLead(scene, guest.focus) }) : {}),
+});
 
 const initialState = () => ({
   engine: 'stems',
@@ -67,6 +74,9 @@ const initialState = () => ({
   pendingKey: null,
   people: 1,
   guest: null,
+  guestPreview: null,
+  sounding: {},
+  exchange: null,
   levels: levelsOf(initialBand()),
   pendingLevels: {},
   pins: {},
@@ -146,8 +156,8 @@ const LOOP_BY_ENGINE = {
  * off: every section has three written passages and the session decides which
  * one each plays. `band.tier` follows how much the conductor asks for and sets
  * all sections at once; a cue aimed at one section pins it to a level of its
- * own until the band is taken to either extreme. All of it lands on a bar
- * line, so the band changes together.
+ * own. A cue lands on the next available swing subdivision. Changes to the
+ * whole band are shared on a beat, bar or four-bar phrase.
  *
  * React only reads `session.store` and calls the public commands below.
  */
@@ -158,6 +168,7 @@ export class ConductorSession {
     this.band = initialBand();
     /** The cadenza: allowing it, playing it with the soloist, scoring it. */
     this.cadenzas = new CadenzaController(this);
+    this.reactions = new BandReactions(this);
     this.requestedTier = this.band.tier;
 
     this.transport = new Transport(PROJECT, LOOP_SECONDS);
@@ -166,6 +177,12 @@ export class ConductorSession {
       midi: new MidiRenderer({
         sections: BIG_BAND_SECTIONS,
         events: BAND_EVENTS,
+        instruments: { bass: AMPLE_BASS },
+        onAttack: (event) => this.reactions.attack(event),
+        lookAhead: 0.055,
+        intervalMs: 15,
+        controls: performanceControls(BAND_EVENTS),
+        mix: liveMix(BAND_EVENTS),
         transport: this.transport,
         secondsPerBeat: SPB,
         loopSeconds: LOOP_BY_ENGINE.midi,
@@ -177,10 +194,18 @@ export class ConductorSession {
     this.engines.midi.onPortsChanged = () => this.syncMidiPorts();
     this.scheduler = new Scheduler({
       transport: this.transport,
-      project: PROJECT,
+      project: { ...PROJECT, swing: SWING },
+      lookAhead: 0.12,
       now: () => this.renderer.now,
       dispatch: (intent, when) => this.executeIntent(intent, when),
+      priority: (intent) => DOWNBEAT_PRIORITY[intent.actions[0]?.type] ?? 0,
     });
+
+    this.engines.midi.beforePump = (now) => {
+      this.transport.advance(now);
+      this.scheduler.tick();
+      this.cadenzas.update(now);
+    };
 
     const tracks = [...TRACKS, ...BIG_BAND_SECTIONS].map((track) => track.id);
     this.ruleEngines = Object.fromEntries(Object.entries(PRESET_BY_ENGINE).map(([engine, preset]) =>
@@ -255,11 +280,24 @@ export class ConductorSession {
 
     if (this.state.isPlaying) this.stopPlayback(false);
     this.ruleEngine.reset();
+    this.participants.reset();
+    this.sides.reset();
+    this.features.reset();
+    this.guestAsk = null;
+    this.band.guest = null;
+    this.reactions.reset();
+    this.applyBand();
     const tracks = engine === 'midi' ? BIG_BAND_SECTIONS : TRACKS;
     this.transport.setDuration(LOOP_BY_ENGINE[engine]);
     this.store.setState({
       engine,
       tracks,
+      people: 1,
+      guestPreview: null,
+      sounding: {},
+      exchange: null,
+      armingRule: '',
+      armingProgress: 0,
       loopSeconds: LOOP_BY_ENGINE[engine],
       playhead: 0,
       selectedTrackIds: tracks.map((track) => track.id),
@@ -270,12 +308,13 @@ export class ConductorSession {
       bar: 0,
       beat: 0,
       cadenzaAllowed: false,
+      randomCadenzaPending: false,
       cadenzaPhase: 'off',
       cadenzaBarsToGo: null,
       cadenzaResult: null,
     });
     this.renderer.setVolume(this.params.volume);
-    this.renderer.setTempo(this.params.tempo);
+    this.setParam('tempo', tempoFor(engine), { force: true });
   }
 
   selectMidiPort(id) {
@@ -300,16 +339,24 @@ export class ConductorSession {
     if (!spec) return;
     let next = clamp(value, spec.min, spec.max);
     // Under a cadenza the conductor's tempo is a request: the guide keeps the band near the soloist.
-    if (name === 'tempo') next = clamp(this.cadenzas.govern(next, this.renderer.now), spec.min, spec.max);
+    if (name === 'tempo') {
+      // The alto ritardando reaches 60 BPM, below the normal conducting floor.
+      const now = this.renderer.now;
+      // Hand frames can precede the next MIDI tick. Measure remaining
+      // beats and seconds on the same clock for the rubato handback.
+      const followingSolo = this.cadenzas.run || this.cadenzas.ramp;
+      if (followingSolo) this.transport.advance(now);
+      const floor = followingSolo ? 0.55 : spec.min;
+      next = clamp(this.cadenzas.govern(next, now), floor, spec.max);
+      this.transport.setTempo(next, now);
+      this.renderer.setTempo(next);
+    }
     this.params[name] = next;
 
-    if (name === 'tempo') {
-      this.transport.setTempo(next, this.renderer.now);
-      this.renderer.setTempo(next);
-    } else if (name === 'volume') {
+    if (name === 'volume') {
       this.renderer.setVolume(next);
     } else if (name === 'energy') {
-      this.requestTier(tierFor(next, this.requestedTier));
+      this.requestTier(tierFor(next, this.requestedTier), !force);
     }
 
     const shown = this.state[name];
@@ -332,17 +379,28 @@ export class ConductorSession {
       this.engines.midi.setVariant(id, variant, when);
     });
     this.engines.midi.setTranspose(keyById(this.band.key).semitones, when);
-    const guest = this.band.guest && { ...this.band.guest, sections: GUEST_SECTIONS };
+    const guest = this.band.guest && {
+      ...this.band.guest, lead: guestLead(this.band.scene, this.band.guest.focus),
+      sections: GUEST_SECTIONS.filter((id) => id !== soloist),
+    };
     this.store.setState({ levels, pins: this.band.pins, tier: this.band.tier, scene: this.band.scene, key: this.band.key, guest });
   }
 
-  /** The whole band moves to `tier` on the next bar line. */
-  requestTier(tier) {
+  /** Hand height changes the texture on the next beat. A manually chosen
+   * tier still gets a full bar-line setup, as on the original ladder. */
+  requestTier(tier, gesture = false) {
     if (tier === this.requestedTier) return;
-    const rising = tier > this.requestedTier;
+    const rising = tier > this.band.tier;
     this.requestedTier = tier;
-    const arrival = this.scheduler.enqueue({ ruleId: 'tier', quantize: 'bar', actions: [{ type: 'setTier', tier }] });
-    if (rising && arrival != null) this.announceArrival(arrival, tier);
+    this.scheduler.cancel('tier');
+    this.engines.midi.cancelFigures(({ source }) => source === 'tier');
+    if (tier !== this.band.tier || !gesture) {
+      const intent = { ruleId: 'tier', quantize: 'bar', actions: [{ type: 'setTier', tier, gesture }] };
+      const arrival = gesture && this.transport.running
+        ? this.scheduler.enqueueAt(intent, cuePosition(this.engines.midi, 'beat'))
+        : this.scheduler.enqueue(intent);
+      if (rising && !gesture && arrival != null) this.announceArrival(arrival, tier, 'tier');
+    }
     this.syncPendingRules();
   }
 
@@ -351,9 +409,9 @@ export class ConductorSession {
   }
 
   /** The drummer hears a lift coming: a fill into the bar line and a crash on it. */
-  announceArrival(arrival, tier) {
+  announceArrival(arrival, tier, source = 'key') {
     const midi = this.engines.midi;
-    if (!this.isBand || !this.transport.running || levelsOf(this.band).drums === 0) return;
+    if (!this.isBand || !this.transport.running || this.cadenzas.active || levelsOf(this.band).drums === 0) return;
     this.transport.advance(midi.now);
     const beatsLeft = (arrival - this.transport.absolute) / SPB;
     const level = 62 + tier * 8;
@@ -366,9 +424,16 @@ export class ConductorSession {
       channel: DRUM_CHANNEL,
       note,
       velocity: level + accent,
-      sectionId: 'drums',
+      sectionId: 'drums', source, kind: 'fill',
     }));
-    midi.scheduleOneShots(notes);
+    // The fill takes over the drummer's hands. Keep the feet marking time
+    // until the accented kick on arrival. Include the score's small timing offsets.
+    midi.scheduleOneShots(notes, {
+      sectionId: 'drums', source, kind: 'fill',
+      from: notes[0].at - 0.01 * SPB,
+      until: arrival + 0.01 * SPB,
+      keep: (note, at) => note === DRUM.hatFoot || (note === DRUM.kick && at < arrival - 0.01 * SPB),
+    });
   }
 
   /**
@@ -377,9 +442,9 @@ export class ConductorSession {
    */
   setSectionLevel(sectionId, level) {
     if (!SECTION_IDS.includes(sectionId)) return;
-    this.scheduler.enqueue({
+    this.enqueue({
       ruleId: `manual-${sectionId}`,
-      quantize: level === 0 ? 'beat' : 'bar',
+      quantize: 'swing',
       actions: [{ type: 'setLevel', track: sectionId, level: clamp(Math.round(level), 0, MAX_LEVEL) }],
     });
     this.syncPendingRules();
@@ -387,13 +452,13 @@ export class ConductorSession {
 
   /** Hand a section back to the band: it follows the tiers again. */
   releaseSection(sectionId) {
-    this.scheduler.enqueue({ ruleId: `manual-${sectionId}`, quantize: 'bar', actions: [{ type: 'releaseLevel', track: sectionId }] });
+    this.enqueue({ ruleId: `manual-${sectionId}`, quantize: 'swing', actions: [{ type: 'releaseLevel', track: sectionId }] });
     this.syncPendingRules();
   }
 
   setScene(scene) {
     if (!SCENES.some(({ id }) => id === scene) || this.cadenzas.active) return;
-    this.scheduler.enqueue({ ruleId: `scene-${scene}`, quantize: 'phrase', actions: [{ type: 'setScene', scene }] });
+    this.enqueue({ ruleId: `scene-${scene}`, quantize: 'phrase', actions: [{ type: 'setScene', scene }] });
     this.syncPendingRules();
   }
 
@@ -409,6 +474,36 @@ export class ConductorSession {
    * in tier, so the band hears it coming.
    */
   enqueue(intent) {
+    const stop = intent.actions.find(({ type }) => type === 'stopPlayback');
+    if (stop && this.isBand && this.transport.running) {
+      const arrival = cuePosition(this.engines.midi, 'bar');
+      if (this.cadenzas.refuses(stop)) return null;
+      if (this.engines.midi.cutoffAt !== Infinity) return null;
+      // A pending solo stays armed for the next take. A solo that already
+      // owns the stage has refused the cut above.
+      if (this.cadenzas.at != null) this.cadenzas.abort({ ending: true });
+      this.reactions.close(arrival);
+      return this.scheduler.enqueueAt(intent, arrival);
+    }
+    const section = intent.actions.find(({ type }) => type === 'setLevel' || type === 'releaseLevel')?.track;
+    const target = intent.quantize === 'swing' && this.isBand && this.transport.running
+      ? cuePosition(this.engines.midi) : undefined;
+    if (section) {
+      if (this.cadenzas.blocksCue(section, target)) {
+        this.store.setState({ audioNotice: '独奏进行中，乐队在换气处回应' });
+        return null;
+      }
+      if ((this.band.guest || this.guestAsk) && HORNS.includes(section)) {
+        this.store.setState({ audioNotice: '管乐三组现在由第二位指挥带领，等第二位指挥离开后再提示' });
+        return null;
+      }
+      this.scheduler.cancelWhere((pending) => pending.actions.some((action) =>
+        action.track === section && ['setLevel', 'releaseLevel'].includes(action.type)));
+    }
+    if (intent.actions.some((a) => a.type === 'setScene')) {
+      this.scheduler.cancelWhere((pending) => pending.actions.some((a) => a.type === 'setScene'));
+    }
+    if (target != null) return this.scheduler.enqueueAt(intent, target);
     const arrival = this.scheduler.enqueue(intent);
     if (arrival != null && intent.actions.some(isKeyChange) && !this.cadenzas.active) this.announceArrival(arrival, this.band.tier);
     return arrival;
@@ -416,36 +511,45 @@ export class ConductorSession {
 
   // ── big band: a second player ──────────────────────────────────────────
 
-  /**
-   * The guest takes the horns on the next bar line when they step up, and
-   * gives them back when they leave. In between, the height of their highest
-   * hand picks the horns' passage (low 1, middle 2, high 3; a fist rests
-   * them), once it has stayed there a moment.
-   */
-  followGuest({ joined, left, guest }, time) {
-    if (joined) {
-      this.enqueue({ ruleId: 'guest-join', quantize: 'bar', actions: [{ type: 'guestJoin' }] });
-      this.guestAsk = { level: GUEST_JOIN_LEVEL, target: null };
-      this.syncPendingRules();
+  /** A single pending ownership change prevents a level or a fist from
+   * racing ahead of the join, or sounding after the guest has left. */
+  scheduleGuest(guest) {
+    this.scheduler.cancelWhere(({ ruleId }) => ruleId?.startsWith('guest-'));
+    if (guest) {
+      this.scheduler.cancelWhere(({ actions }) => actions.some((a) => HORNS.includes(a.track)));
     }
+    const type = !guest ? 'guestLeave' : this.band.guest ? 'guestLevel' : 'guestJoin';
+    if (guest || this.band.guest) {
+      const ruleId = { guestJoin: 'guest-join', guestLevel: 'guest-level', guestLeave: 'guest-leave' }[type];
+      this.enqueue({ ruleId, quantize: 'swing', actions: [{ type, ...guest }] });
+    }
+    this.syncPendingRules();
+  }
+
+  followGuest({ joined, left, guest }, time) {
     if (left) {
-      this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
       this.guestAsk = null;
-      this.syncPendingRules();
+      this.scheduleGuest(null);
+      return;
+    }
+    if (!guest?.present) {
+      if (this.guestAsk) this.guestAsk.target = null;
       return;
     }
     const ask = this.guestAsk;
-    if (!ask || !guest?.present) return;
-    const level = guestLevelFor(guest, ask.level);
-    if (level === ask.level) {
+    if (!joined && !ask) return;
+    const level = guestLevelFor(guest, ask?.level ?? GUEST_JOIN_LEVEL);
+    const focus = GUEST_FOCUS[guest.pose] ?? null;
+    if (joined) {
+      this.guestAsk = { level, focus, target: null };
+      this.scheduleGuest({ level, focus });
+    } else if (level === ask.level && focus === ask.focus) {
       ask.target = null;
-    } else if (ask.target?.level !== level) {
-      ask.target = { level, since: time };
-    } else if (time - ask.target.since >= GUEST_HOLD_MS) {
-      ask.level = level;
-      ask.target = null;
-      this.enqueue({ ruleId: 'guest-level', quantize: level === 0 ? 'beat' : 'bar', actions: [{ type: 'guestLevel', level }] });
-      this.syncPendingRules();
+    } else if (ask.target?.level !== level || ask.target.focus !== focus) {
+      ask.target = { level, focus, since: time };
+    } else if (time - ask.target.since >= guestHold(level)) {
+      this.guestAsk = { level, focus, target: null };
+      this.scheduleGuest({ level, focus });
     }
   }
 
@@ -454,6 +558,10 @@ export class ConductorSession {
   /** Allow the cadenza at the top of the next chorus, or call off one still waiting. */
   setCadenzaAllowed(allowed) {
     this.cadenzas.setAllowed(allowed);
+  }
+
+  setRandomCadenzas(enabled) {
+    this.cadenzas.setRandom(enabled);
   }
 
   /** Who plays the cadenza: 'piano' | 'sax'. */
@@ -499,7 +607,11 @@ export class ConductorSession {
       return;
     }
 
-    if (!this.transport.running || !pulseBpm) return;
+    if (!this.transport.running) return;
+    this.reactions.pulse(frame.features, now);
+    // Keep accents responsive, but don't phase-correct a deliberate ritardando
+    // or accelerando against a still-steady conducting hand.
+    if (!pulseBpm || this.cadenzas.ramp || (this.cadenzas.run && this.state.cadenzaBeat < 1)) return;
     // Where was the band when the hand touched the beat? Lean the tempo so the
     // next beat lands closer; the tempo rule then eases it back to the pulse.
     this.transport.advance(now);
@@ -538,7 +650,7 @@ export class ConductorSession {
       await Promise.all(trackIds.map((id) => this.renderer.load(id)));
 
       const now = this.renderer.now;
-      const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS);
+      const when = Math.max(requested ?? 0, now + START_LEAD_SECONDS, this.renderer.earliestStart ?? 0);
       const position = this.transport.start(now, when);
       trackIds.forEach((id) => this.renderer.start(id, position, when));
 
@@ -566,7 +678,9 @@ export class ConductorSession {
     this.scheduler.flush();
     this.stopPlayheadLoop();
     this.renderer.stopAll();
+    this.reactions.reset();
     this.store.setState({
+      sounding: {}, exchange: null,
       isPlaying: false,
       playhead: clamp(position / this.transport.duration, 0, 1),
       activeTrackIds: [],
@@ -574,7 +688,7 @@ export class ConductorSession {
     });
     // With no camera there is nobody left to give a tempo: the next start is at
     // the written tempo, not at whatever the last conductor left behind.
-    if (this.state.cameraState !== 'ready') this.setParam('tempo', 1, { force: true });
+    if (this.state.cameraState !== 'ready') this.setParam('tempo', tempoFor(this.state.engine), { force: true });
     this.syncPendingRules();
   }
 
@@ -598,9 +712,12 @@ export class ConductorSession {
         return;
       }
       if (time - this.playheadUiTick > PLAYHEAD_UI_INTERVAL_MS) {
-        const position = this.transport.advance(this.renderer.now);
+        const elapsed = this.transport.advance(this.renderer.now);
+        const position = this.isBand ? this.renderer.scorePosition(this.transport.absolute) : elapsed;
         this.store.setState({ playhead: clamp(position / this.transport.duration, 0, 1), ...this.barBeat(position) });
-        if (this.isBand) this.cadenzas.update(this.renderer.now);
+        if (this.isBand) {
+          this.reactions.update(this.renderer.now);
+        }
         this.playheadUiTick = time;
       }
       this.playheadFrame = requestAnimationFrame(frame);
@@ -686,9 +803,6 @@ export class ConductorSession {
         case 'endCadenza':
           this.cadenzas.end(when);
           break;
-        case 'refreshBand':
-          this.applyBand(when);
-          break;
         case 'enableTrack':
           this.setTrackEnabled(action.track, true, when);
           break;
@@ -704,8 +818,12 @@ export class ConductorSession {
         case 'setLevel':
           this.band.pins = { ...this.band.pins, [action.track]: action.level };
           this.applyBand(when);
+          this.reactions.cue(action.track, when);
           break;
         case 'releaseLevel': {
+          this.engines.midi.cancelFigures((item) => item.kind !== 'ending'
+            && (item.sectionId === action.track || item.respondsTo === action.track),
+            this.engines.midi.absoluteAt(when) - 0.002);
           const { [action.track]: released, ...pins } = this.band.pins;
           this.band.pins = pins;
           this.applyBand(when);
@@ -714,8 +832,12 @@ export class ConductorSession {
         case 'setTier':
           this.band.tier = action.tier;
           // Taking the whole band to a whisper or to the shout takes everyone along.
-          if (action.tier === 0 || action.tier === TIERS.length - 1) this.band.pins = {};
+          if (!action.gesture && (action.tier === 0 || action.tier === TIERS.length - 1)) this.band.pins = {};
           this.applyBand(when);
+          if (action.gesture && !this.cadenzas.soloistSection) {
+            const lead = this.band.guest ? 'drums' : action.tier >= 2 ? 'trumpets' : 'saxes';
+            if (this.band.pins[lead] == null) this.reactions.cue(lead, when);
+          }
           break;
         case 'setScene':
           this.band.scene = action.scene;
@@ -730,18 +852,27 @@ export class ConductorSession {
           this.applyBand(when);
           break;
         case 'guestJoin':
-          this.band.guest = { level: GUEST_JOIN_LEVEL };
+        case 'guestLevel': {
+          const focus = action.focus ?? null;
+          const level = action.level ?? GUEST_JOIN_LEVEL;
+          this.engines.midi.cancelFigures((item) => HORNS.includes(item.sectionId) && item.kind !== 'ending',
+            this.engines.midi.absoluteAt(when) - 0.002);
+          this.band.guest = { level, focus };
           this.applyBand(when);
+          // When the first alto has the floor, its guest cue summons a
+          // low brass reply. The guest's choice survives the return.
+          const lead = this.state.guest.lead ?? (['B', 'S'].includes(this.band.scene) ? 'trombones' : 'trumpets');
+          if (level) this.reactions.cue(lead, when, 'guest');
           break;
-        case 'guestLevel':
-          if (this.band.guest) this.band.guest = { level: action.level };
-          this.applyBand(when);
-          break;
+        }
         case 'guestLeave':
+          this.engines.midi.cancelFigures((item) => item.source === 'guest', this.engines.midi.absoluteAt(when) - 0.002);
           this.band.guest = null;
           this.applyBand(when);
+          if (this.state.audioNotice.startsWith('管乐三组')) this.store.setState({ audioNotice: '' });
           break;
         case 'releaseAll':
+          this.engines.midi.cancelFigures((item) => item.source === 'conductor', this.engines.midi.absoluteAt(when) - 0.002);
           this.band.pins = {};
           this.applyBand(when);
           break;
@@ -773,7 +904,7 @@ export class ConductorSession {
       if (action.type === 'setLevel') pendingLevels[action.track] = action.level;
       if (action.type === 'releaseLevel') pendingLevels[action.track] = TIERS[this.band.tier].levels[action.track];
       if (action.type === 'guestJoin' || action.type === 'guestLevel') {
-        GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = action.level ?? GUEST_JOIN_LEVEL; });
+        Object.assign(pendingLevels, guestLevels({ level: action.level ?? GUEST_JOIN_LEVEL, focus: guestLead(this.band.scene, action.focus) }));
       }
       if (action.type === 'guestLeave') {
         GUEST_SECTIONS.forEach((id) => { pendingLevels[id] = this.band.pins[id] ?? TIERS[this.band.tier].levels[id]; });
@@ -862,13 +993,13 @@ export class ConductorSession {
     this.trail = [];
     this.sides.reset();
     this.participants.reset();
-    if (this.band.guest || this.guestAsk) this.enqueue({ ruleId: 'guest-leave', quantize: 'bar', actions: [{ type: 'guestLeave' }] });
+    if (this.band.guest || this.guestAsk) this.scheduleGuest(null);
     this.guestAsk = null;
-    this.store.setState({ people: 1 });
+    this.store.setState({ people: 1, guestPreview: null });
     Object.values(this.ruleEngines).forEach((engine) => engine.reset());
     // Mid-performance the band keeps the tempo it was last given; a sudden jump
     // back to the written tempo would sound like a mistake.
-    if (!this.transport.running) this.setParam('tempo', 1, { force: true });
+    if (!this.transport.running) this.setParam('tempo', tempoFor(this.state.engine), { force: true });
   }
 
   releaseStream() {
@@ -886,7 +1017,11 @@ export class ConductorSession {
     const frame = this.features.update(result, { bandBpm: PROJECT.bpm * this.params.tempo });
     this.drawOverlay(result.hands, frame, people.guest?.hands ?? []);
     if (this.isBand) this.followGuest(people, raw.timestamp);
-    const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, this.params);
+    // Smooth new hand beats against the destination, not the partly restored
+    // tempo, or each camera frame would pull the ramp back toward its start.
+    const ramp = this.cadenzas.ramp;
+    const controls = ramp && !ramp.entering ? { ...this.params, tempo: ramp.to } : this.params;
+    const { params, intents, active, arming } = this.ruleEngine.evaluate(frame, controls);
     Object.entries(params).forEach(([name, value]) => this.setParam(name, value));
     intents.forEach((intent) => this.enqueue(intent));
     if (intents.length) this.syncPendingRules();
@@ -901,6 +1036,11 @@ export class ConductorSession {
       update.handState = { left, right, count: raw.hands.length };
     }
     if (state.people !== people.people) update.people = people.people;
+    const preview = this.guestAsk?.target;
+    if (preview) {
+      const progress = Math.round(10 * (raw.timestamp - preview.since) / guestHold(preview.level)) / 10;
+      update.guestPreview = { level: preview.level, lead: guestLead(this.band.scene, preview.focus), progress };
+    } else if (state.guestPreview) update.guestPreview = null;
     update.gestureLabel = gestureLabelFor(left, right, state.engine);
     update.leftZone = left ? frame.hands.left.zone : null;
     if (right && this.isBand) {
@@ -1127,6 +1267,7 @@ export class ConductorSession {
     this.store.setState({ ...initialState(), volume });
     this.band = initialBand();
     this.cadenzas.reset();
+    this.reactions.reset();
     this.participants.reset();
     this.guestAsk = null;
     this.requestedTier = this.band.tier;

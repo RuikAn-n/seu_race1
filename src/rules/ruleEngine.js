@@ -33,7 +33,7 @@ import { clamp, lerp } from '../lib/math.js';
  *     cooldownMs: 1500,                // minimum time between firings
  *     group: 'cues',                   // only the highest-priority rule of a group fires per frame
  *     priority: 10,
- *     quantize: 'bar',                 // 'now' | 'beat' | 'bar' | 'phrase' — applied by the scheduler
+ *     quantize: 'bar',                 // 'now' | 'swing' | 'beat' | 'bar' | 'phrase' — applied by the scheduler
  *     actions: [{ type: 'enableTrack', track: 'piano' }],
  *       // big band: { type: 'setLevel', track, level }, { type: 'setScene', scene },
  *       //           { type: 'releaseAll' }, { type: 'stopPlayback' },
@@ -53,7 +53,7 @@ import { clamp, lerp } from '../lib/math.js';
  */
 
 export const ACTION_TYPES = ['enableTrack', 'disableTrack', 'toggleTrack', 'setParam', 'setLevel', 'setScene', 'releaseAll', 'stopPlayback', 'nextKey', 'setKey'];
-export const QUANTIZE_UNITS = ['now', 'beat', 'bar', 'phrase'];
+export const QUANTIZE_UNITS = ['now', 'swing', 'beat', 'bar', 'phrase'];
 const HANDS = ['left', 'right'];
 const COMPARATORS = ['gt', 'gte', 'lt', 'lte'];
 

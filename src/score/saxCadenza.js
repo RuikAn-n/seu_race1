@@ -1,5 +1,4 @@
-import { BIG_BAND_PARTS } from '../config/bigBand.js';
-import { KEYSWITCH } from './bigBandScore.js';
+import { BIG_BAND_PARTS, KEYSWITCH } from '../config/bigBand.js';
 import { SAX_CADENZA_SCENE } from './form.js';
 import {
   THIRD, cadenzaAbc, changesOf, createRubato, createSoloWriter, melodyBar, performNotes, writeLine,
@@ -76,7 +75,7 @@ export const SAX_CADENZA = {
   rubato,
   notes: NOTES,
   /** One treble staff in concert pitch, chord symbols above it. */
-  abc: () => cadenzaAbc([{ id: 'SAX', clef: 'treble', bar: (bar) => melodyBar(NOTES, CHANGES, bar) }]),
+  abc: (barsPerLine) => cadenzaAbc([{ id: 'SAX', clef: 'treble', bar: (bar) => melodyBar(NOTES, CHANGES, bar) }], barsPerLine),
   /**
    * The line in context time from `startTime`, legato with a breath between
    * notes. The Studio Horns alto is put on its expressive articulation first,

@@ -5,7 +5,7 @@ import { BAND_EVENTS, KEYSWITCH, chordAt, passageEvents } from '../src/score/big
 import {
   CADENZA_BEATS, GUIDE, createCadenzaGuide, createCadenzaScorer, createRubato, gradeFor,
 } from '../src/score/cadenza.js';
-import { CADENZAS, cadenzaById, cadenzaForScene } from '../src/score/cadenzas.js';
+import { CADENZAS, cadenzaById, cadenzaForScene, soloPitches } from '../src/score/cadenzas.js';
 import { PIANO_CADENZA } from '../src/score/pianoCadenza.js';
 import { SAX_CADENZA } from '../src/score/saxCadenza.js';
 
@@ -96,6 +96,18 @@ for (const cadenza of CADENZAS) {
 }
 
 describe('piano cadenza', () => {
+  it('uses playable left hand grips and leaves space for every right hand attack', () => {
+    const { notes, changes } = PIANO_CADENZA;
+    for (const { start, length } of changes) {
+      const left = notes.filter((n) => n.hand === 'lh' && n.beat === start).map((n) => n.pitch);
+      assert.equal(left.length, 3);
+      assert.ok(Math.max(...left) - Math.min(...left) <= 12);
+      for (const { pitch } of notes.filter((n) => n.hand === 'rh' && n.beat >= start && n.beat < start + length)) {
+        assert.ok(left.every((p) => ![0, 1, 13].includes(Math.abs(pitch - p))), `${left} vs ${pitch} at ${start}`);
+      }
+    }
+  });
+
   it('holds back to 80, presses on to 104 at bar 5 and broadens to 68', () => {
     const { bpmAt } = PIANO_CADENZA.rubato;
     assert.equal(bpmAt(4), 80);
@@ -211,6 +223,14 @@ const simulate = (conduct, cadenza = PIANO_CADENZA) => {
 };
 
 describe('cadenza guide', () => {
+  it('leaves room for solo passing tones throughout the whole drift allowance', () => {
+    for (const { scene } of CADENZAS) {
+      for (const e of BAND_EVENTS.filter((n) => n.variant.startsWith(scene.id) && n.sectionId !== 'drums')) {
+        const others = soloPitches(scene.id, e.start, e.start + e.duration);
+        assert.ok(others.every((pitch) => ![1, 13].includes(Math.abs(pitch - e.note))), `${e.part} at ${e.start}`);
+      }
+    }
+  });
   const { bpmAt } = PIANO_CADENZA.rubato;
 
   it('a conductor who follows the soloist exactly is steady in every two bars and perfect', () => {
@@ -248,7 +268,7 @@ describe('cadenza guide', () => {
     for (const checkpoint of [8, 16, 24]) {
       const after = drifts.find(({ soloBeat }) => soloBeat >= checkpoint + GUIDE.calibrateBeats);
       const at = drifts.find(({ soloBeat }) => soloBeat >= checkpoint);
-      assert.ok(Math.abs(at.drift) > 0.2, `there was something to correct at ${checkpoint}`);
+      assert.ok(Math.abs(at.drift) > GUIDE.maxDrift * 0.75, `there was something to correct at ${checkpoint}`);
       assert.ok(Math.abs(after.drift) < Math.abs(at.drift) / 2, `${at.drift.toFixed(2)} -> ${after.drift.toFixed(2)} after beat ${checkpoint}`);
     }
   });

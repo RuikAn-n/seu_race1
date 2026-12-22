@@ -238,16 +238,17 @@ export const melodyBar = (notes, changes, bar) => {
 };
 
 /**
- * A cadenza as ABC notation (rendered on screen with abcjs), four bars a line.
+ * A cadenza as ABC notation (rendered on screen with abcjs), two or four bars a line.
  * @param {{ id: string, clef: string, bar: (bar: number) => string }[]} staves top to bottom
  */
-export const cadenzaAbc = (staves) => {
+export const cadenzaAbc = (staves, barsPerLine = 4) => {
+  if (![2, 4].includes(barsPerLine)) throw new RangeError('Expected two or four bars per line');
   const lines = ['X:1', 'M:4/4', 'L:1/8', 'K:D'];
   if (staves.length > 1) lines.push(`%%staves {${staves.map(({ id }) => id).join(' ')}}`);
   staves.forEach(({ id, clef }) => lines.push(`V:${id} clef=${clef}`));
-  for (let first = 0; first < CADENZA_BARS; first += 4) {
-    const bars = [first, first + 1, first + 2, first + 3];
-    const end = first + 4 >= CADENZA_BARS ? '|]' : '|';
+  for (let first = 0; first < CADENZA_BARS; first += barsPerLine) {
+    const bars = Array.from({ length: barsPerLine }, (_, offset) => first + offset);
+    const end = first + barsPerLine >= CADENZA_BARS ? '|]' : '|';
     staves.forEach(({ id, bar }) => lines.push(`[V:${id}] ${bars.map(bar).join(' | ')} ${end}`));
   }
   return lines.join('\n');
@@ -344,7 +345,7 @@ export const createCadenzaScorer = ({ rubato, who }) => {
 export const GUIDE = {
   segmentBeats: 8,
   /** Furthest the band may be from the soloist, in beats. */
-  maxDrift: 0.4,
+  maxDrift: 0.18,
   /** How much tempo freedom (share of the soloist's tempo) each beat of distance from the wall leaves. */
   wallGain: 0.4,
   /** Correction per beat of drift while calibrating, and the most it may change the tempo. */

@@ -11,7 +11,7 @@ import { nextBoundary } from '../transport/musicalTime.js';
  * Targets are stored as unwrapped transport positions, so a boundary across
  * the loop wrap and tempo changes while waiting are both handled.
  *
- * Intent: { actions: object[], quantize: 'now' | 'beat' | 'bar' | 'phrase', ruleId? }
+ * Intent: { actions: object[], quantize: 'now' | 'swing' | 'beat' | 'bar' | 'phrase', ruleId? }
  * enqueue() returns the unwrapped transport position the intent is due at
  * (null when it ran at once), for callers that want to prepare its arrival.
  * dispatch(intent, when) is called exactly once per intent.
@@ -22,6 +22,7 @@ export class Scheduler {
     project,
     now,
     dispatch,
+    priority = () => 0,
     lookAhead = 0.1,
     intervalMs = 25,
     // Wrapped: the browser's timer functions throw when called as methods of another object.
@@ -31,6 +32,7 @@ export class Scheduler {
     this.project = project;
     this.now = now;
     this.dispatch = dispatch;
+    this.priority = priority;
     this.lookAhead = lookAhead;
     this.intervalMs = intervalMs;
     this.timers = timers;
@@ -74,7 +76,12 @@ export class Scheduler {
 
   /** Forget the intents of `ruleId` that have not run yet. */
   cancel(ruleId) {
-    this.queue = this.queue.filter((entry) => entry.intent.ruleId !== ruleId);
+    this.cancelWhere((intent) => intent.ruleId === ruleId);
+  }
+
+  /** The newest cue for a player supersedes a command still waiting on the grid. */
+  cancelWhere(matches) {
+    this.queue = this.queue.filter(({ intent }) => !matches(intent));
     if (!this.queue.length) this.stopTimer();
   }
 
@@ -94,7 +101,11 @@ export class Scheduler {
       }
       return true;
     });
-    due.sort((a, b) => a.when - b.when).forEach(({ entry, when }) => this.dispatch(entry.intent, when));
+    // A wrapped phrase boundary and an absolute beat can differ by a
+    // floating point rounding error even when they name the same instant.
+    due.sort((a, b) => Math.round(a.when * 1e6) - Math.round(b.when * 1e6)
+      || this.priority(b.entry.intent) - this.priority(a.entry.intent));
+    for (const { entry, when } of due) this.dispatch(entry.intent, when);
     if (!this.queue.length) this.stopTimer();
   }
 

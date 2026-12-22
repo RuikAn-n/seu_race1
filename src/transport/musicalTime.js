@@ -46,6 +46,12 @@ const unitSeconds = (unit, { bpm, beatsPerBar, phraseBars = 4 }) => {
  */
 export const nextBoundary = (seconds, unit, project) => {
   if (unit === 'now' || !unit) return seconds;
+  if (unit === 'swing') {
+    const beat = secondsPerBeat(project.bpm);
+    const whole = Math.floor(seconds / beat + 1e-9);
+    const off = whole + (project.swing ?? 2 / 3);
+    return (seconds / beat + 1e-9 < off ? off : whole + 1) * beat;
+  }
   const step = unitSeconds(unit, project);
   const index = Math.floor(seconds / step + 1e-9) + 1;
   return index * step;

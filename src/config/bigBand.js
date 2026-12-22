@@ -3,18 +3,20 @@
  *
  * `sections` are what the conductor addresses. Each has three written passages
  * (`passages`, level 1 to 3, from sparse to full cry) and may also rest
- * (level 0). `patch` is the Logic Pro factory patch for docs/logic-setup.md;
+ * (level 0). `patch` is the Logic Pro instrument for docs/logic-setup.md;
  * `range` is the concert-pitch [low, high] MIDI note range the score must stay
  * inside (checked by test/bigBand.test.js).
  */
 const part = (id, channel, name, patch, range) => ({ id, channel, name, patch, range });
 
+export const SWING_BPM = 114;
 export const DRUM_CHANNEL = 10;
+export const KEYSWITCH = { sustain: 24, expressive: 26, short: 28, staccato: 29, fall: 33 };
 
 export const BIG_BAND_SECTIONS = [
   {
     id: 'saxes',
-    passages: [['长音铺底','Pads'],['主题齐奏','Soli'],['全奏呐喊','Shout']].map(([name, english]) => ({ name, english })),
+    passages: [['领吹短句','Lead'],['和声问答','Soli'],['切分追句','Chase']].map(([name, english]) => ({ name, english })),
     index: '01',
     name: '萨克斯组',
     english: 'Sax Section',
@@ -45,11 +47,11 @@ export const BIG_BAND_SECTIONS = [
   },
   {
     id: 'trombones',
-    passages: [['和声长音','Pads'],['对位旋律','Counterline'],['重音齐奏','Punches']].map(([name, english]) => ({ name, english })),
+    passages: [['低声回应','Reply'],['接句对答','Counterline'],['切分重音','Punches']].map(([name, english]) => ({ name, english })),
     index: '03',
     name: '长号组',
     english: 'Trombones',
-    role: 'PADS',
+    role: 'REPLY',
     color: '#c9a6ff',
     parts: [
       part('trombone1', 11, 'Trombone 1', 'Studio Trombone 1', [40, 74]),
@@ -66,7 +68,7 @@ export const BIG_BAND_SECTIONS = [
     english: 'Piano',
     role: 'COMP',
     color: '#78d7c7',
-    parts: [part('piano', 15, 'Piano', 'Steinway Grand Piano', [36, 96])],
+    parts: [part('piano', 15, 'Piano', 'Addictive Keys', [36, 96])],
   },
   {
     id: 'bass',
@@ -76,7 +78,7 @@ export const BIG_BAND_SECTIONS = [
     english: 'Upright Bass',
     role: 'WALK',
     color: '#9fd27a',
-    parts: [part('bass', 16, 'Upright Bass', 'Club Ambience Upright', [28, 60])],
+    parts: [part('bass', 16, 'Upright Bass', 'Ample Bass U', [28, 60])],
   },
   {
     id: 'drums',

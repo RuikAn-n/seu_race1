@@ -113,6 +113,15 @@ h2 { margin: 8px 0 0; font: 500 24px/1.15 var(--display); letter-spacing: .01em;
 .zone.is-pending { outline: 2px dashed var(--brass-hi); outline-offset: -3px; }
 .zone.is-aimed { outline: 2px solid var(--text); outline-offset: -2px; background: color-mix(in srgb, var(--track-color, var(--brass)) 26%, rgba(12,9,7,.2)); }
 .zone.is-cued { outline: 3px solid var(--ember); outline-offset: -3px; }
+.zone:disabled, .track-card:disabled, .passage:disabled, .scene-tab:disabled { cursor: default; }
+.zone[data-attack], .track-card[data-attack] { background: color-mix(in srgb, var(--track-color) 22%, rgba(12,9,7,.42)); }
+.zone[data-attack] .zone-name, .track-card[data-attack] .track-role { color: var(--track-color); }
+.zone-attack { position: absolute; inset: auto 0 0; height: 4px; pointer-events: none; background: var(--track-color); transform: scaleX(var(--touch)); animation: note-touch .23s ease-out both; }
+@keyframes note-touch { from { opacity: 1; } to { opacity: .15; } }
+.exchange { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 38px; padding: 8px 13px; background: rgba(12,9,7,.48); border-left: 3px solid var(--track-color, var(--brass-lo)); font: 600 13px/1.3 var(--label); }
+.exchange span { color: var(--muted); font-size: 12px; }
+.exchange strong { text-align: right; font-weight: 500; }
+.exchange b { color: var(--track-color, var(--brass-hi)); }
 .zone-arming { position: absolute; left: 0; bottom: 0; height: 6px; width: calc(var(--progress) * 100%); background: var(--ember); transition: width .1s linear; }
 .arming-banner { position: absolute; left: 50%; top: 10px; z-index: 5; transform: translateX(-50%); display: grid; gap: 6px; min-width: 240px; padding: 9px 16px 8px; background: rgba(15,11,9,.88); border: 1px solid var(--ember); color: var(--text); font: 600 14px/1.2 var(--label); letter-spacing: .1em; text-align: center; pointer-events: none; }
 .arming-banner.is-ensemble { top: 50%; transform: translate(-50%, -50%); min-width: 320px; padding: 16px 22px 14px; font: 500 24px/1.2 var(--display); border-width: 2px; }
@@ -172,10 +181,16 @@ h2 { margin: 8px 0 0; font: 500 24px/1.15 var(--display); letter-spacing: .01em;
 
 .pose-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; color: var(--muted); font-size: 12px; }
 .pose-row strong { color: var(--text); font-weight: 600; text-align: right; }
+.guest-desk { display: grid; gap: 10px; padding-top: 15px; border-top: 1px solid var(--line-soft); }
+.guest-desk strong { color: #ffac99; }
+.guest-desk small { color: var(--muted); font-size: 12px; }
+.guest-progress { height: 3px; background: var(--line); }
+.guest-progress::before { content: ""; display: block; height: 100%; width: calc(100% * var(--hold)); background: #ff8e76; transition: width 65ms linear; }
 .pose-row[data-left-pose="fist"] strong, .pose-row[data-left-pose="point"] strong, .pose-row[data-left-pose="two"] strong, .pose-row[data-left-pose="three"] strong { color: var(--ember); }
-.legend { margin: 20px 0 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--line-soft); }
+.legend { margin: 20px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line-soft); }
 .legend div { padding: 12px 14px; border-left: 1px solid var(--line-soft); font-size: 12px; line-height: 1.5; }
-.legend div:first-child { border-left: 0; }
+.legend div:nth-child(3n+1) { border-left: 0; }
+.legend div:nth-child(n+4) { border-top: 1px solid var(--line-soft); }
 .legend dt { color: var(--brass-hi); font: 500 17px/1.2 var(--display); letter-spacing: .04em; }
 .legend dd { margin: 6px 0 0; color: var(--text); }
 .legend dd span { display: block; color: var(--muted); }
@@ -418,6 +433,10 @@ input[type="range"]::-moz-range-thumb { width: 15px; height: 15px; border-radius
   .panel-header, .mixer-header { flex-direction: column; align-items: flex-start; gap: 12px; }
   .stage-viewport { min-height: 0; aspect-ratio: 4 / 3; }
   .zone-passage { display: none; }
+  .zone-name i { display: block; width: fit-content; margin: 4px auto 0; }
+  .exchange { padding: 7px; font-size: 12px; }
+  .exchange span { font-size: 11px; }
+  .arming-banner.is-ensemble { min-width: min(260px, 98%); font-size: 18px; }
   .legend { grid-template-columns: 1fr; }
   .legend div { border-left: 0; border-top: 1px solid var(--line-soft); }
   .legend div:first-child { border-top: 0; }

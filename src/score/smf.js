@@ -29,12 +29,15 @@ export const writeMidiFile = ({ ppq = 480, bpm, beatsPerBar, tracks }) => {
     { tick: 0, order: 1, bytes: meta(0x58, [beatsPerBar, 2, 24, 8]) },
   ]);
 
-  const body = tracks.map(({ name, channel, notes }) => {
+  const body = tracks.map(({ name, channel, notes, controls = [] }) => {
     const status = channel - 1;
     const events = notes.flatMap(({ start, duration, note, velocity }) => [
       { tick: Math.round(start * ppq), order: 1, bytes: [0x90 | status, note, velocity] },
       { tick: Math.round((start + duration) * ppq), order: 0, bytes: [0x80 | status, note, 0] },
     ]);
+    for (const { start, controller, value } of controls) {
+      events.push({ tick: Math.round(start * ppq), order: -1, bytes: [0xb0 | status, controller, value] });
+    }
     return trackBytes(name, events);
   });
 

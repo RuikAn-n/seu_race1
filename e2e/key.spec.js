@@ -21,9 +21,10 @@ test.beforeEach(async ({ page }) => {
 const keyButton = (page, name) => page.getByRole('group', { name: '调性' }).getByRole('button', { name: new RegExp(`^${name}`) });
 
 test('the band changes key at the next phrase, and the chords are respelled', async ({ page }) => {
+  await page.getByRole('checkbox', { name: '随机华彩' }).uncheck();
   test.setTimeout(60_000);
   const changes = page.locator('.changes');
-  await expect(changes).toContainText('Bbmaj7#11');
+  await expect(changes).toContainText('Bbmaj9');
   await expect(keyButton(page, 'D')).toHaveAttribute('aria-pressed', 'true');
 
   await page.evaluate(() => window.__conductorDebug.session.setParam('tempo', 1.6, { force: true }));
@@ -37,7 +38,7 @@ test('the band changes key at the next phrase, and the chords are respelled', as
   await expect(page.locator('.lead-sheet[data-key="Eb"]')).toBeVisible({ timeout: 15_000 });
   await expect(keyButton(page, 'E♭')).toHaveAttribute('aria-pressed', 'true');
   await expect(changes).toContainText('Ebmaj9');
-  await expect(changes).toContainText('Bmaj7#11');
+  await expect(changes).toContainText('Bmaj9');
   await expect(changes).not.toContainText('Dmaj9');
   await expect(page.locator('.scene-tab').first()).toContainText('E♭ 大调');
 

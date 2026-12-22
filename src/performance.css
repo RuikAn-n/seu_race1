@@ -1,0 +1,249 @@
+/* The engine selector stays within reach in both modes. */
+.topbar { height: 56px; padding: 0 20px; gap: 10px; }
+.topbar-meta { justify-self: end; letter-spacing: .06em; }
+.topbar .engine-row { margin: 0; }
+.topbar .engine-port { max-width: 180px; }
+.hand-tempo { color: var(--teal); font: 600 12px/1 var(--label); }
+.topbar .engine-option { padding: 0 10px; }
+
+[data-engine="midi"] > .workspace { width: min(1500px, 100% - 32px); padding: 14px 0; }
+[data-engine="midi"] .control-grid { grid-template-columns: minmax(0, .87fr) minmax(0, 1.13fr); gap: 10px; }
+[data-engine="midi"] .panel { padding: 10px 12px; }
+[data-engine="midi"] .panel-header { flex-direction: row; align-items: center; gap: 6px; }
+[data-engine="midi"] .panel-kicker { display: none; }
+[data-engine="midi"] h2 { margin: 0; font-size: 18px; }
+[data-engine="midi"] .stage-viewport { margin: 8px auto 0; min-height: 0; width: min(100%, 70vh); aspect-ratio: 16 / 9; }
+[data-engine="midi"] .camera-actions { margin-top: 8px; gap: 8px; flex-direction: row; align-items: center; }
+[data-engine="midi"] :is(.primary-button, .ghost-button, .record-button, .play-button, .count-in-button) {
+  min-height: 36px; font-size: 13px; letter-spacing: .04em; padding: 0 10px;
+}
+[data-engine="midi"] .camera-note { line-height: 1.4; }
+.exchange { min-height: 30px; padding: 6px 8px; }
+.gesture-guide { margin: 12px 0; color: var(--muted); font-size: 13px; }
+.gesture-guide summary { padding: 8px; cursor: pointer; color: var(--brass-hi); }
+
+/* The cadenza moves into the space normally occupied by the chord chart. */
+.conductor-desk { min-width: 0; display: grid; align-content: start; gap: 8px; }
+.cadenza-desk { margin: 0; scroll-margin-top: 8px; }
+.cadenza-desk.is-armed { border-color: var(--brass); }
+.cadenza-head { padding: 7px 10px; gap: 5px 16px; }
+.random-toggle { display: flex; align-items: center; gap: 7px; font-size: 14px; cursor: pointer; }
+.random-toggle input { margin: 0; width: 17px; height: 17px; accent-color: var(--brass-hi); }
+.random-toggle:has(:checked) { color: var(--brass-hi); }
+.cadenza-switch { min-height: 32px; padding: 0; gap: 7px; }
+.cadenza-switch-label strong { font: 500 14px/1 var(--label); }
+.cadenza-soloist { margin-left: auto; }
+.cadenza-soloist button { min-height: 30px; }
+.cadenza-status { flex-basis: 100%; line-height: 1.4; min-width: 0; }
+.cadenza-body { padding: 0 8px 8px; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+/* abcjs supplies inline aspect ratio and positioning for the whole piece.
+   Only one system is visible in our moving viewBox. */
+.cadenza-score { min-height: 0; overflow: hidden; padding: 0 !important; }
+.cadenza-score svg { position: static !important; width: 100%; height: clamp(134px, 21vh, 196px) !important; }
+.cadenza-score[data-cadenza="sax"] svg { height: clamp(94px, 15vh, 148px) !important; }
+.cadenza-follow { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.cadenza-tempos { gap: 5px; }
+.cadenza-tempos > div { padding: 5px 8px; gap: 2px; min-width: 88px; }
+.cadenza-tempos .metric-label { font-size: 12px; letter-spacing: .1em; }
+.cadenza-tempos strong { font-size: 34px; }
+.cadenza-tempos small { color: var(--muted); letter-spacing: .03em; }
+.cadenza-tempos div + div .metric-label { color: var(--teal); }
+.cadenza-beats { gap: 7px; }
+.beat-row { grid-template-columns: 40px 54px 1fr; gap: 5px; letter-spacing: normal; }
+.beat-row-dots { gap: 4px; }
+.beat-row-dots i { width: 14px; }
+.beat-row-bar { white-space: nowrap; }
+.cadenza-drift { padding-top: 3px; font-size: 12px; }
+.cadenza-checks { gap: 4px; }
+.checkpoints { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.checkpoints li { padding: 5px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; letter-spacing: normal; color: var(--muted); }
+.checkpoints li strong { font-size: 13px; }
+.checkpoint-callout { padding: 4px 6px; font-size: 12px; gap: 5px; }
+.checkpoint-callout strong { font-size: 14px; }
+.assist-note { letter-spacing: normal; }
+.cadenza-result { padding: 8px; gap: 6px 14px; }
+.cadenza-result-title em { font-size: 22px; }
+.cadenza-result-title strong { font-size: 14px; }
+.cadenza-result-facts { gap: 12px; }
+.cadenza-result-score b { font-size: 32px; }
+
+.lead-sheet { margin: 0; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.scene-tabs { display: flex; gap: 5px; }
+.scene-tab { min-width: 0; flex: 1; padding: 5px 10px; gap: 8px; }
+.scene-tab strong { font-size: 24px; }
+.scene-tab span { font-size: 13px; letter-spacing: .04em; }
+.key-picker { flex: 1; gap: 5px; }
+.key-option { padding: 4px 8px; }
+.changes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.changes li { min-height: 40px; padding: 12px 4px 4px; }
+[data-score="true"] :is(.changes, .scene-tab:not(.is-pending) small, .key-option:not(.is-pending) small) { display: none; }
+
+/* Cue feedback and manual dynamics stay alongside the score. */
+.conductor-desk .telemetry-panel { display: grid; min-height: 0; grid-template-columns: 1fr 1.4fr; gap: 7px 16px; align-items: center; }
+.conductor-desk .compact-header, .conductor-desk .desk-block, .guest-desk { grid-column: 1 / -1; }
+.conductor-desk .tempo-display, .conductor-desk .beat-block { border: 0; padding: 0; }
+.conductor-desk .tempo-number { font-size: 44px; }
+.conductor-desk .beat-block { grid-template-columns: 85px 1fr; gap: 10px; }
+.conductor-desk .beat-reading { grid-template-columns: auto 1fr; align-items: center; gap: 4px 8px; }
+.conductor-desk .beat-reading strong { font-size: 18px; }
+.conductor-desk .beat-reading .metric-label { grid-column: 1 / -1; }
+.conductor-desk .band-count-label, .conductor-desk .desk-block .metric-label, .conductor-desk .ladder-rail { display: none; }
+.conductor-desk .ladder { display: block; }
+.conductor-desk .ladder-steps { display: flex; flex-direction: row-reverse; }
+.conductor-desk .ladder-step { flex: 1; align-items: center; justify-content: center; gap: 6px; padding: 0 5px; min-height: 30px; }
+.conductor-desk .ladder-step strong { font-size: 15px; line-height: 1; }
+.conductor-desk .ladder-step span { letter-spacing: .04em; }
+.conductor-desk .volume-slider-row { grid-template-columns: auto 1fr; align-items: center; margin: 0; border: 0; padding: 0; }
+.conductor-desk .volume-slider-row input { min-width: 0; width: 100%; }
+.conductor-desk .rule-status { grid-column: 1 / -1; min-height: 0; }
+.guest-desk { gap: 4px; padding-top: 5px; grid-column: 2; }
+.conductor-desk:has(.guest-desk) .volume-slider-row { grid-row: 4; grid-column: 2; }
+.conductor-desk:has(.guest-desk) .rule-status { grid-row: 5; grid-column: 1; }
+[data-score="true"] .guest-desk { grid-row: 2 / span 2; }
+[data-score="true"]:has(.guest-desk) .volume-slider-row { grid-row: 3; grid-column: 1; }
+[data-score="true"]:has(.guest-desk) .rule-status { grid-row: 4; grid-column: 1 / -1; }
+[data-score="true"] :is(.tempo-display, .beat-block, .compact-header) { display: none; }
+
+[data-engine="midi"] .mixer-panel { display: flex; flex-direction: column; margin-top: 10px; }
+[data-engine="midi"] .mixer-header { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+[data-engine="midi"] .transport-row { margin: 9px 0 0; padding: 0; border: 0; gap: 7px; grid-template-columns: 1fr; }
+[data-engine="midi"] .transport-status { display: none; }
+[data-engine="midi"] .transport-main { justify-content: space-between; gap: 4px; }
+[data-engine="midi"] .transport-button { width: 36px; height: 36px; }
+.track-grid.is-band { margin-top: 0; gap: 6px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.is-band .track-card { min-height: 48px; padding: 6px 9px; justify-content: center; gap: 4px; }
+.is-band .track-card-top { position: absolute; top: 7px; right: 8px; width: auto; }
+.is-band .track-name { margin: 0; font-size: 17px; }
+.is-band :is(.track-english, .track-duration, .track-index, .passage-english) { display: none; }
+.is-band .track-card-bottom { margin: 0; padding: 0; letter-spacing: .06em; }
+.passage { min-height: 27px; padding: 3px 9px; grid-template-columns: 14px 1fr; }
+.passage-number { font-size: 16px; grid-row: auto; }
+.stand-foot { min-height: 22px; padding: 3px 7px; letter-spacing: normal; line-height: 1.3; }
+
+@media (max-width: 1050px) {
+  .topbar { grid-template-columns: 1fr auto; padding: 0 12px; }
+  .topbar-meta { display: none; }
+  .conductor-desk .beat-block { grid-template-columns: 60px 1fr; }
+  .conductor-desk .telemetry-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }
+  .scene-tab { padding: 4px; gap: 4px; }
+  .scene-tab small, .key-option small { letter-spacing: normal; }
+  .cadenza-head { gap: 5px 10px; }
+  .cadenza-soloist button { padding: 0 9px; }
+  .cadenza-tempos > div { min-width: 70px; padding: 4px; }
+  .cadenza-follow { gap: 6px; }
+  .beat-row-dots i { width: 10px; }
+}
+@media (max-width: 850px) {
+  .cadenza-follow { grid-template-columns: 1fr 1fr; }
+  .cadenza-tempos > div { min-width: 0; }
+  .cadenza-beats { grid-column: 2; grid-row: 1; }
+  .tempo-curve { grid-column: 1 / -1; height: 36px; }
+  [data-engine="midi"] > .workspace { width: calc(100% - 16px); }
+  [data-engine="midi"] .control-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  [data-engine="midi"] .panel { padding: 8px; }
+  .conductor-desk { display: contents; }
+  .cadenza-desk { order: -1; }
+  .track-grid.is-band { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .brand-caption, .engine-label { display: none; }
+  .brand-name { font-size: 16px; }
+}
+@media (max-width: 680px) {
+  .topbar { min-height: 0; height: auto; padding: 6px 8px; grid-template-columns: 1fr; gap: 6px; }
+  .brand-lockup { display: none; }
+  .engine-hint { font-size: 11px; }
+  .engine-row { gap: 4px; }
+  .topbar .engine-option, .topbar .engine-port { font-size: 12px; letter-spacing: normal; padding: 0 6px; min-height: 32px; }
+  .topbar .engine-port { flex: 1; min-width: 55px; max-width: none; width: 60px; }
+  [data-engine="midi"] .camera-actions:has(.is-warning) { flex-wrap: wrap; }
+  [data-engine="midi"] .camera-note.is-warning { flex: 1 0 100%; }
+  .cadenza-head { gap: 4px 7px; padding: 6px; }
+  .cadenza-status, .random-toggle, .cadenza-switch-label strong, .cadenza-soloist button { font-size: 12px; letter-spacing: normal; }
+  .cadenza-soloist button { padding: 0 6px; }
+  .cadenza-switch-track { display: none; }
+  .cadenza-switch { border: 1px solid var(--brass-lo); padding: 0 5px; }
+  .cadenza-body { padding: 0 5px 5px; }
+  .cadenza-follow { gap: 5px; }
+  .cadenza-tempos > div { padding: 4px; }
+  .cadenza-tempos strong { font-size: 28px; }
+  .beat-row { font-size: 11px; grid-template-columns: 34px 46px 1fr; gap: 3px; }
+  .beat-row-dots i { width: 8px; }
+  .cadenza-drift { gap: 2px; font-size: 11px; }
+  .cadenza-drift span { letter-spacing: normal; font-size: 10px; }
+  .cadenza-score svg { height: min(32vw, 16vh) !important; }
+  .checkpoints li { flex-direction: column; gap: 3px; }
+  .checkpoints li small, .checkpoint-callout span { display: none; }
+  .conductor-desk .ladder-step { flex-direction: column; gap: 3px; padding: 4px 0; }
+  .conductor-desk .ladder-step strong { font-size: 13px; }
+  .conductor-desk .telemetry-panel { gap: 5px; }
+  .conductor-desk .tempo-number { font-size: 30px; }
+  .conductor-desk .beat-block { grid-template-columns: 1fr; }
+  .conductor-desk .beat-figure, .conductor-desk .pose-row > span { display: none; }
+  .scene-tab small, .key-option small { display: none; }
+  .scene-tab strong { font-size: 18px; }
+  .key-option { padding: 4px; }
+  .scene-tab span { font-size: 12px; }
+  [data-engine="midi"] .camera-note:not(.is-warning) { display: none; }
+  .changes li { gap: 2px; padding-inline: 1px; font-size: 12px; }
+  .track-grid.is-band { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-engine="midi"] .transport-row { grid-template-columns: 1fr; gap: 6px; }
+  .transport-main { gap: 4px; }
+  [data-engine="midi"] :is(.record-button, .play-button, .count-in-button) { padding: 0 5px; gap: 4px; font-size: 12px; }
+}
+@media (min-width: 851px) and (max-width: 1100px) {
+  [data-engine="midi"] :is(.record-button, .play-button, .count-in-button) { padding: 0 5px; gap: 3px; font-size: 12px; }
+  .conductor-desk .ladder-step span { font-size: 9px; }
+}
+@media (max-width: 850px) {
+  [data-engine="midi"] .stage-viewport { width: min(100%, 40vh); margin-top: 4px; }
+  [data-engine="midi"] .timeline-wrap { display: none; }
+  [data-engine="midi"] .camera-actions { margin-top: 5px; }
+  .cadenza-checks .assist-note { display: none; }
+}
+@media (min-width: 851px) and (max-height: 800px) {
+  [data-engine="midi"] .stage-viewport { width: min(100%, 65vh); }
+  .conductor-desk { gap: 5px; }
+  .conductor-desk .telemetry-panel { padding: 7px 10px; gap: 4px 14px; }
+  .conductor-desk[data-score="true"] .scene-tabs { height: 30px; }
+  .conductor-desk[data-score="true"] .scene-tab strong { font-size: 19px; }
+  .conductor-desk[data-score="true"] .rule-status { display: none; }
+  .cadenza-checks { grid-template-columns: 1fr auto; }
+  .checkpoints { grid-column: 1 / -1; grid-row: 1; }
+  .cadenza-checks .assist-note { align-self: center; font-size: 11px; }
+  .checkpoints li small { display: none; }
+}
+
+/* Short screens keep all three variations within reach beside each other. */
+@media (min-width: 851px) and (max-height: 870px) {
+  [data-engine="midi"] .mixer-panel { margin-top: 6px; padding: 6px; }
+  .is-band .track-card { min-height: 34px; padding: 6px; flex-direction: row; align-items: center; justify-content: start; gap: 7px; }
+  .is-band .track-name { font-size: 15px; }
+  .is-band .track-card-bottom { width: auto; }
+  .passages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .passage { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 32px; height: 100%; padding: 2px 0; }
+  .passage-number { display: none; }
+  .passage-name { font-size: 12px; line-height: 1.2; text-wrap: balance; }
+  .passages li + li { border-left: 1px solid var(--line-soft); }
+}
+@media (max-width: 1100px) {
+  .is-band .track-card-bottom { display: none; }
+  .passage-name { font-size: 11px; }
+}
+@media (max-width: 850px) and (max-height: 800px) {
+  [data-engine="midi"] .stage-viewport { width: min(100%, 34vh); }
+  [data-engine="midi"] .camera-actions { margin: 0; }
+  .cadenza-checks .checkpoint-callout { display: none; }
+  .cadenza-beats { gap: 4px; }
+  .tempo-curve { height: 26px; }
+  .checkpoints li { padding: 3px; }
+  .cadenza-body { gap: 4px; }
+}
+@media (max-width: 380px) {
+  .hand-tempo { display: none; }
+  [data-engine="midi"] .transport-row { margin-top: 4px; }
+  [data-engine="midi"] :is(.count-in-button, .record-button) svg { display: none; }
+  [data-engine="midi"] .camera-actions :is(.ghost-button, .primary-button) { padding: 0 6px; font-size: 12px; }
+  [data-engine="midi"] .play-button span { display: none; }
+  [data-engine="midi"] .play-button { width: 34px; }
+  .beat-row-dots { gap: 2px; }
+  .beat-row-dots i { width: 7px; }
+}

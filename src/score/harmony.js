@@ -68,7 +68,7 @@ export const nearest = (pitch, pitchClasses) => {
  */
 export const closeVoicing = (lead, chord, count) => {
   const voices = [lead];
-  const members = [...chord.voicing, chord.root];
+  const members = chord.symbol.endsWith('maj9') ? chord.voicing : [...chord.voicing, chord.root];
   for (let pitch = lead - 2; voices.length < count && lead - pitch < 24; pitch -= 1) {
     const pitchClass = (pitch + 120) % 12;
     const taken = voices.some((voice) => voice % 12 === pitchClass);
@@ -135,3 +135,48 @@ export const transposeSymbol = (symbol, semitones, { flats = false } = {}) => {
  */
 export const transposeText = (text, semitones, options = {}) =>
   text.replace(/(?<![A-Za-z])[A-G][b#]?(?![A-Za-z0-9])/g, (name) => transposeSymbol(name, semitones, options).replace('b', '♭'));
+
+/**
+ * Five reeds, in sounding order. Keep the inner chairs in their own tessitura
+ * instead of folding a low close-position note up an octave through the lead.
+ * A sustained chord can choose its top voice too.
+ */
+export function saxVoicing(previous, chord, lead) {
+  const centres = [72, 67, 62, 57, 48];
+  const ranges = [[65, 78], [56, 73], [50, 69], [49, 64], [40, 54]];
+  const members = new Set([...chord.voicing, chord.root, chord.fifth]);
+  let best;
+  let cost = Infinity;
+  const row = [];
+  function choose(chair, score) {
+    if (score >= cost) return;
+    if (chair === 5) {
+      const missing = chord.guide.filter((pc) => !row.some((pitch) => pitch % 12 === pc));
+      const total = score + 8 * missing.length;
+      if (total < cost) {
+        cost = total;
+        best = [...row];
+      }
+      return;
+    }
+    const [lo, hi] = ranges[chair];
+    const fixed = chair === 0 && lead != null;
+    for (let pitch = fixed ? lead : lo; pitch <= (fixed ? lead : hi); pitch++) {
+      if (!fixed && !members.has(pitch % 12)) continue;
+      if (chair === 4 && (pitch + 1) % 12 === chord.root) continue;
+      const gap = row.at(-1) - pitch;
+      if (chair && gap < lowIntervalLimit(pitch)) continue;
+      const step = Math.abs(pitch - (previous[chair] ?? centres[chair]));
+      const interval = row.some((other) => [11, 13].includes(other - pitch)) ? 36 : 0;
+      const doubled = row.some((other) => (other - pitch) % 12 === 0) ? 4 : 0;
+      const spread = chair ? Math.abs(gap - (chair === 4 ? 8 : 4)) : 0;
+      row.push(pitch);
+      choose(chair + 1, score + step + 3 * Math.max(0, step - 5) + interval + doubled
+        + spread + 0.65 * Math.abs(pitch - centres[chair]));
+      row.pop();
+    }
+  }
+  choose(0, 0);
+  if (!best) throw new Error(`No playable sax voicing for ${chord.symbol} below ${lead}`);
+  return best;
+}

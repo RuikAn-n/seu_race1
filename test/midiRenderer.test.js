@@ -11,14 +11,16 @@ const events = [
   { start: 3, duration: 0.9, note: 64, velocity: 100, channel: 1, sectionId: 'a' },
 ];
 
-const setup = () => {
+const setup = (controls = [], score = events, options = {}) => {
   let now = 0;
   const sent = [];
   const transport = new Transport(PROJECT, 4);
   const output = { id: 'p', name: 'IAC', state: 'connected', send: (bytes, ms) => sent.push({ bytes, ms }) };
   const renderer = new MidiRenderer({
     sections,
-    events,
+    events: score,
+    controls,
+    ...options,
     transport,
     secondsPerBeat: 1,
     loopSeconds: 4,
@@ -41,6 +43,68 @@ const near = (actual, expected, message) =>
   assert.ok(Math.abs(actual - expected) < 1e-6, message ?? `${actual} !≈ ${expected}`);
 
 describe('MidiRenderer', () => {
+  it('keeps a late articulation switch playable without delaying the musical attack', async () => {
+    const a = { start: 1, duration: 0.2, channel: 1, note: 62, velocity: 88, sectionId: 'a', keyswitch: 28 };
+    const h = setup([], [a]);
+    await h.renderer.connect();
+    h.transport.start(0, 0);
+    h.renderer.start('a', 0, 0);
+    h.setNow(0.995);
+    h.renderer.pump();
+    const [on, off, note] = h.notes();
+    assert.deepEqual([on.bytes[1], off.bytes[1], note.bytes[1]], [28, 28, 62]);
+    assert.ok(off.ms - on.ms >= 2 && off.ms < note.ms);
+    near(note.ms, 1000);
+    h.renderer.playSolo([{ on: 1.3, off: 1.32, channel: 2, keyswitch: true, note: 26, velocity: 80 }], 2);
+    h.setNow(1.325);
+    h.renderer.pump();
+    const [soloOn, soloOff] = h.notes().filter(({ bytes }) => bytes[1] === 26);
+    assert.ok(soloOff.ms - soloOn.ms >= 2);
+  });
+
+  for (const cancel of [false, true]) {
+    it(`a future reply ${cancel ? 'withdrawn before it starts leaves the previous note intact' : 'releases a preceding note even if that note starts after booking'}`, async () => {
+      const h = setup();
+      await h.renderer.connect();
+      h.transport.start(0, 0);
+      h.renderer.start('a', 0, 0);
+      h.run(2.5);
+      const note = { sectionId: 'a', at: 3.4, note: 64, channel: 1, duration: 0.35, velocity: 92 };
+      h.renderer.scheduleOneShots([note], { sectionId: 'a', from: 3.39, until: 3.75, release: true });
+      h.run(3.1);
+      if (cancel) h.renderer.cancelFigures(() => true);
+      h.run(3.91);
+      const played = h.notes().filter(({ bytes }) => bytes[1] === 64).map(({ bytes, ms }) => [bytes[0], Math.round(ms)]);
+      assert.deepEqual(played, cancel ? [[0x90, 3000], [0x80, 3900]] :
+        [[0x90, 3000], [0x80, 3390], [0x90, 3400], [0x80, 3750]]);
+    });
+  }
+  it('lets a cued fill replace written attacks only within its score window', async () => {
+    const h = setup();
+    await h.renderer.connect();
+    h.transport.start(0, 0);
+    h.renderer.start('a', 0, 0);
+    h.run(2);
+    const window = { sectionId: 'a', from: 2.95, until: 3.05, keep: () => false };
+    const hit = { at: 3, duration: 0.2, channel: 1, note: 49, velocity: 90, sectionId: 'a' };
+    h.renderer.scheduleOneShots([hit], window);
+    h.renderer.scheduleOneShots([hit], window);
+    h.run(4.1);
+    assert.deepEqual(h.notes().filter(({ bytes }) => bytes[0] === 0x90).map(({ bytes }) => bytes[1]), [60, 49, 60]);
+  });
+
+  it('combines the written expression with the conducting gesture and keeps breath independent', async () => {
+    const point = { start: 0, sectionId: 'a', channel: 1 };
+    const h = setup([{ ...point, controller: 11, value: 84 }, { ...point, controller: 2, value: 66 }]);
+    await h.renderer.connect();
+    h.transport.start(0, 0);
+    h.renderer.start('a', 0, 0);
+    h.renderer.setVolume(0);
+    const cc = (id) => h.sent.filter(({ bytes }) => bytes[0] === 0xb0 && bytes[1] === id).map(({ bytes }) => bytes[2]);
+    assert.deepEqual(cc(11), [84, Math.round(84 * 45 / 127)]);
+    assert.deepEqual(cc(2), [66]);
+  });
+
   it('sends notes ahead of time at their exact score time, and loops', async () => {
     const h = setup();
     await h.renderer.connect();
@@ -65,8 +129,7 @@ describe('MidiRenderer', () => {
   });
 
   it('sections started one after another all keep the downbeat', async () => {
-    const h = setup();
-    h.renderer.table.push({ ...h.renderer.table[1], onSeconds: 0, offSeconds: 0.5, note: 65 });
+    const h = setup([], [...events, { ...events[1], start: 0, note: 65 }]);
     await h.renderer.connect();
     h.transport.start(0, 0.03);
     h.renderer.start('a', 0, 0.03);
@@ -164,11 +227,7 @@ describe('MidiRenderer', () => {
       { start: 1, duration: 0.5, note: 36, velocity: 90, channel: 10, sectionId: 'b' },
     ];
     const start = async () => {
-      const h = setup();
-      h.renderer.table = passages.map((event) => ({
-        onSeconds: event.start, offSeconds: event.start + event.duration, channel: event.channel - 1,
-        note: event.note, velocity: event.velocity, sectionId: event.sectionId, variant: event.variant, keyswitch: event.keyswitch,
-      }));
+      const h = setup([], passages);
       await h.renderer.connect();
       h.renderer.setVolume(0.7333333);
       h.renderer.setVariant('a', 'soft');

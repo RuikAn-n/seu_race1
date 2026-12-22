@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, MAX_LEVEL, TIERS, tierFor } from '../src/config/bigBand.js';
-import { BAND_EVENTS, CHORUS_BEATS, chordAt, n, passageEvents, renderArrangement } from '../src/score/bigBandScore.js';
-import { KEYS, SCENES, isCadenzaScene, keyById, nextKey } from '../src/score/form.js';
+import { BIG_BAND_PARTS, BIG_BAND_SECTIONS, MAX_LEVEL, SWING_BPM, TIERS, tierFor } from '../src/config/bigBand.js';
+import { auditionNotes, BAND_EVENTS, CHORUS_BEATS, chordAt, n, passageEvents, renderArrangement } from '../src/score/bigBandScore.js';
+import { CADENZA_SCENES, KEYS, SCENES, isCadenzaScene, keyById, nextKey } from '../src/score/form.js';
 import { closeVoicing, parseChord, transposeSymbol, transposeText, voiceLead } from '../src/score/harmony.js';
+import { performanceControls } from '../src/score/dynamics.js';
+import { logicNotes, logicTracks } from '../src/score/logicScore.js';
 import { writeMidiFile } from '../src/score/smf.js';
 
 const WIND_SECTIONS = ['saxes', 'trumpets', 'trombones'];
@@ -48,6 +51,28 @@ describe('big band material', () => {
     }
   });
 
+  it('keeps downbeat attacks in the incoming bar and bass pickups monophonic', () => {
+    for (const { section, events } of everyPassage()) {
+      for (const event of events) assert.ok(event.start % 4 < 3.99, event.part);
+      if (section.id !== 'bass') continue;
+      events.slice(1).forEach((next, i) => assert.ok(events[i].start + events[i].duration <= next.start));
+    }
+  });
+
+  it('resolves walking bass by semitone and plays each drum stroke once', () => {
+    for (const scene of SCENES) {
+      for (const level of [2, 3]) {
+        const bass = passageEvents(scene.id, 'bass', level);
+        assert.equal(Math.abs(bass.at(-1).note - n('D2')), 1);
+        const last = new Map();
+        for (const hit of passageEvents(scene.id, 'drums', level)) {
+          assert.ok(hit.start - (last.get(hit.note) ?? -1) > 0.02);
+          last.set(hit.note, hit.start);
+        }
+      }
+    }
+  });
+
   it('wind parts are playable monophonically within a passage', () => {
     for (const { scene, section, level, events } of everyPassage().filter(({ section: item }) => WIND_SECTIONS.includes(item.id))) {
       for (const part of section.parts) {
@@ -72,7 +97,9 @@ describe('big band material', () => {
     for (const scene of SCENES) {
       for (const level of LEVELS) {
         const offChord = passageEvents(scene.id, 'piano', level).filter((event) => {
-          const chord = chordAt(scene.id, event.start % 1 > 0.4 ? Math.ceil(event.start) : event.start);
+          const chord = chordAt(scene.id, event.start);
+          // The last upbeat is a pickup to the common D of both choruses.
+          if (event.start > 31.5 && event.note === n('D5')) return false;
           return ![...chord.voicing, ...chord.scale].includes(event.note % 12);
         });
         assert.deepEqual(offChord.map(({ start, note }) => `${start}:${note}`), [], `${scene.id} piano ${level}`);
@@ -95,21 +122,66 @@ describe('big band material', () => {
     }
   });
 
-  it('the top level is one tutti: all three horn sections attack together', () => {
-    const attacks = (sectionId) => [...new Set(passageEvents('A', sectionId, 3).map((event) => event.start.toFixed(1)))];
-    assert.deepEqual(attacks('saxes'), attacks('trumpets'));
-    assert.deepEqual(attacks('trombones'), attacks('trumpets'));
+  it('trades short horn phrases, reverses the call in B and saves a shared hit for the turnaround', () => {
+    for (const scene of SCENES) {
+      const groups = new Map();
+      for (const id of WIND_SECTIONS) {
+        const line = passageEvents(scene.id, id, 3);
+        assert.ok(line.every(({ duration }) => duration < 1.1));
+        for (const { start } of line) {
+          const beat = Math.round(start * 2) / 2;
+          if (!groups.has(beat)) groups.set(beat, new Set());
+          groups.get(beat).add(id);
+        }
+      }
+      assert.deepEqual([...groups.get(0)], [scene.id === 'A' ? 'saxes' : 'trombones']);
+      assert.deepEqual([...groups.get(30)], WIND_SECTIONS);
+      assert.ok([...groups.values()].filter((g) => g.size === 3).length <= 2);
+      for (const id of WIND_SECTIONS) {
+        assert.ok([...groups.values()].filter((g) => g.size === 1 && g.has(id)).length >= 6);
+      }
+    }
   });
 
-  it('keeps a section together: chairs differ by balance, not by chance', () => {
-    const lines = ['alto1', 'alto2', 'tenor1', 'tenor2'].map((part) =>
-      passageEvents('A', 'saxes', 2).filter((event) => event.part === part).sort((a, b) => a.start - b.start));
-    lines[0].forEach((lead, index) => {
-      const chord = lines.map((line) => line[index]);
-      assert.ok(chord.every((event) => Math.abs(event.start - lead.start) < 0.02));
-      chord.slice(1).forEach((event) => assert.ok(lead.velocity - event.velocity >= 2 && lead.velocity - event.velocity <= 11,
-        `${event.part} ${event.velocity} under lead ${lead.velocity}`));
-    });
+  it('lets the alto play through while the inner chairs breathe and rejoin on accents', () => {
+    for (const scene of SCENES) {
+      const lines = ['alto1', 'alto2', 'tenor1', 'tenor2', 'bari'].map((part) =>
+        passageEvents(scene.id, 'saxes', 2).filter((event) => event.part === part));
+      for (const line of lines.slice(1)) {
+        assert.ok(line.length >= 4 && line.length < lines[0].length);
+        for (const note of line) {
+          const lead = lines[0].find((event) => Math.abs(event.start - note.start) < 0.02);
+          assert.ok(lead && lead.note > note.note);
+          assert.ok(lead.velocity - note.velocity >= 2 && lead.velocity - note.velocity <= 11);
+        }
+      }
+    }
+  });
+
+  it('avoids long minor seconds or ninths across all playable combinations of levels', () => {
+    for (const scene of [...SCENES, ...CADENZA_SCENES]) {
+      const notes = BAND_EVENTS.filter((e) => e.variant.startsWith(scene.id) && e.sectionId !== 'drums');
+      notes.forEach((a, i) => {
+        for (let j = i + 1; j < notes.length; j++) {
+          const b = notes[j];
+          if (b.start + 0.125 > a.start + a.duration) break;
+          if (a.sectionId === b.sectionId && a.variant !== b.variant) continue;
+          if (b.duration < 0.125) continue;
+          assert.ok(![1, 13].includes(Math.abs(a.note - b.note)), `${a.part} / ${b.part} at ${b.start}`);
+        }
+      });
+    }
+  });
+
+  it('keeps sounding pitches in the chart and sends ABU the corresponding engine notes', () => {
+    const events = auditionNotes();
+    const prepared = logicNotes(events).filter((e) => e.part === 'bass');
+    assert.equal(prepared.filter((e) => e.isKeyswitch).length, 32);
+    assert.deepEqual(prepared.filter((e) => !e.isKeyswitch).map((e) => e.note - 12),
+      events.filter((e) => e.part === 'bass').map((e) => e.note));
+    assert.equal(prepared[1].note, 50);
+    assert.equal(prepared.at(-1).note, 50);
+    assert.ok(events.every((e) => e.duration > 0 && e.start + e.duration <= 128));
   });
 
   it('leaves headroom: the loudest gesture does not pin the shout at 127', () => {
@@ -188,6 +260,21 @@ describe('voice leading', () => {
 });
 
 describe('writeMidiFile', () => {
+  it('keeps the bundled Logic score byte-for-byte in sync with the audition arrangement', () => {
+    const score = auditionNotes();
+    const tracks = logicTracks(score);
+    const bytes = writeMidiFile({ bpm: SWING_BPM, beatsPerBar: 4, tracks });
+    assert.deepEqual(Buffer.from(bytes), readFileSync(new URL('../logic/bigband-template.mid', import.meta.url)));
+    const mix = logicTracks(score, { mix: true });
+    const lanes = logicTracks(score, { fadersOnly: true });
+    for (const [i, track] of tracks.entries()) {
+      assert.deepEqual(mix[i].notes, track.notes);
+      assert.deepEqual(lanes[i].notes, []);
+      assert.deepEqual(mix[i].controls, [...track.controls, ...lanes[i].controls]);
+      assert.equal(lanes[i].controls.at(-1).start, 128);
+    }
+  });
+
   it('writes a format 1 header and one chunk per track plus the tempo track', () => {
     const bytes = writeMidiFile({
       bpm: 90,
@@ -238,5 +325,34 @@ describe('keys', () => {
     const pitched = BAND_EVENTS.filter((event) => event.sectionId !== 'drums');
     const out = pitched.filter((event) => event.note + 1 > BIG_BAND_PARTS.find((part) => part.channel === event.channel).range[1]);
     assert.ok(out.length / pitched.length < 0.02, `${out.length} of ${pitched.length}`);
+  });
+});
+
+describe('section dynamics', () => {
+  const score = renderArrangement(TIERS.map(({ levels }, i) => ({ scene: i === 2 ? 'B' : 'A', levels })));
+  const controls = performanceControls(score);
+
+  it('writes independent expression and reed breath envelopes', () => {
+    for (const { id, sectionId } of BIG_BAND_PARTS) {
+      const lane = controls.filter((event) => event.part === id);
+      for (const cc of sectionId === 'saxes' ? [11, 2] : [11]) {
+        const points = lane.filter((event) => event.controller === cc);
+        assert.ok(new Set(points.map((event) => event.value)).size >= 6, id);
+        assert.ok(points.every(({ start, value }) => start >= 0 && start < 128 && value >= 1 && value <= 127));
+      }
+    }
+    const bytes = writeMidiFile({ bpm: 90, beatsPerBar: 4,
+      tracks: [{ name: 'Alto', channel: 1, notes: [], controls: controls.filter((event) => event.channel === 1) }] });
+    for (const cc of [11, 2]) assert.ok(Buffer.from(bytes).includes(Buffer.from([0xb0, cc])));
+  });
+
+  it('keeps sustained seconds and minor ninths out of the sax section', () => {
+    const reeds = score.filter((event) => event.sectionId === 'saxes' && !event.isKeyswitch);
+    for (const a of reeds) {
+      for (const b of reeds) {
+        if (b.start < a.start || b.start + 0.125 > a.start + a.duration) continue;
+        assert.ok(![1, 13].includes(a.note - b.note) && ![1, 13].includes(b.note - a.note));
+      }
+    }
   });
 });

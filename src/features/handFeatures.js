@@ -169,5 +169,7 @@ export const createFeatureExtractor = () => {
     return frame;
   };
 
-  return { update, reset };
+  // After a rubato ending, the last slow beats no longer describe the
+  // conductor's pulse. Leave hand ownership, speed and held cues intact.
+  return { update, reset, resetPulse: beatPattern.reset };
 };

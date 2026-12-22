@@ -99,16 +99,16 @@ test('big band engine plays through MIDI and can switch back to the stems', asyn
   await expect(page.locator('.mixer-panel')).toHaveAttribute('data-active-track-count', '3');
 });
 
-test('passages are chosen per section and change on the bar line', async ({ page }) => {
+test('an individual passage responds on the swing grid, with the full band following on the bar line', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('checkbox', { name: '随机华彩' }).uncheck();
   await page.getByRole('button', { name: '开始循环播放' }).click();
   await page.waitForTimeout(300);
 
-  await page.getByRole('button', { name: '小号组第 3 乐段：高音领奏' }).click();
-  // Asked for, not yet played: the bar line is up to 2.7 s away.
   await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '0');
-  await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '3', { timeout: 4000 });
+  await page.getByRole('button', { name: '小号组第 3 乐段：高音领奏' }).click();
+  await expect(page.locator('.zone[data-zone="trumpets"]')).toHaveAttribute('data-level', '3', { timeout: 900 });
   await page.waitForTimeout(1200);
   expect(await noteChannels(page)).toContain(6);
   expect((await bandState(page)).pins).toEqual({ trumpets: 3 });
@@ -128,6 +128,7 @@ test('passages are chosen per section and change on the bar line', async ({ page
 test('gestures conduct the band: beat pattern, intensity and cues to a section', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Logic 大乐队 (MIDI)' }).click();
+  await page.getByRole('checkbox', { name: '随机华彩' }).uncheck();
   await page.getByRole('button', { name: '开始循环播放' }).click();
 
   // Right hand beats 4/4 at 120: the band leaves its 90 and follows.

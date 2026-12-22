@@ -200,23 +200,23 @@ describe('BAND_PRESET', () => {
     assert.equal(last.params.energy, before);
   });
 
-  it('fingers held still over a section call for that passage on the next bar', () => {
+  it('fingers held still over a section call for that passage on the next swung eighth', () => {
     const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.7, 0.15, 'two'), 26);
     assert.equal(intents.length, 1);
-    assert.equal(intents[0].quantize, 'bar');
+    assert.equal(intents[0].quantize, 'swing');
     assert.deepEqual(intents[0].actions, [{ type: 'setLevel', track: 'trumpets', level: 2 }]);
   });
 
-  it('a fist held over a section cuts it on the next beat', () => {
+  it('a fist held over a section cuts it on the next swung eighth', () => {
     const intents = hold(createPipeline(BAND_PRESET.rules), leftAt(0.2, 0.85, 'fist'), 20);
     assert.equal(intents.length, 1);
-    assert.equal(intents[0].quantize, 'beat');
+    assert.equal(intents[0].quantize, 'swing');
     assert.deepEqual(intents[0].actions, [{ type: 'setLevel', track: 'piano', level: 0 }]);
   });
 
   it('a cue needs the hand to stay: a short stop does nothing, and progress is reported meanwhile', () => {
     const pipeline = createPipeline(BAND_PRESET.rules);
-    assert.equal(hold(pipeline, leftAt(0.7, 0.15, 'two'), 12).length, 0);
+    assert.equal(hold(pipeline, leftAt(0.7, 0.15, 'two'), 8).length, 0);
     assert.equal(pipeline.last().arming.ruleId, 'cue-trumpets-2');
     assert.ok(pipeline.last().arming.progress > 0.3 && pipeline.last().arming.progress < 1);
   });

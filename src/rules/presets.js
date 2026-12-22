@@ -110,11 +110,11 @@ export const CUE_PRESET = {
  *
  * Left hand, open: its height is how much is asked of the whole band. It
  * swells the dynamics at once and moves the band through its tiers (who plays
- * which passage, config/bigBand.js) on the next bar line.
+ * which passage, config/bigBand.js) on the next beat.
  *
  * Left hand, shaped, held still over a section on the stage plan: a cue to
  * that section. One, two or three fingers call for its first, second or third
- * passage on the next bar; a fist cuts it off on the next beat.
+ * passage on the next swung eighth; a fist cuts it off on that same grid.
  *
  * Both hands, held still in the same shape: a word to everyone.
  *   open     the band plays as one again (sections cued apart come back)
@@ -147,11 +147,11 @@ const cueRules = BIG_BAND_SECTIONS.flatMap((section) => [
     id: `cut-${section.id}`,
     type: 'trigger',
     when: cue(section, 'fist'),
-    holdMs: 450,
-    graceMs: 120,
+    holdMs: 190,
+    graceMs: 85,
     cooldownMs: 500,
     group: 'cues',
-    quantize: 'beat',
+    quantize: 'swing',
     actions: [{ type: 'setLevel', track: section.id, level: 0 }],
     ui: { text: `握拳：${section.name}收住`, zone: section.id },
   },
@@ -159,11 +159,11 @@ const cueRules = BIG_BAND_SECTIONS.flatMap((section) => [
     id: `cue-${section.id}-${index + 1}`,
     type: 'trigger',
     when: cue(section, pose),
-    holdMs: 600,
-    graceMs: 120,
+    holdMs: 300,
+    graceMs: 85,
     cooldownMs: 500,
     group: 'cues',
-    quantize: 'bar',
+    quantize: 'swing',
     actions: [{ type: 'setLevel', track: section.id, level: index + 1 }],
     ui: { text: `${COUNT_WORDS[index]}指：${section.name}奏「${section.passages[index].name}」`, zone: section.id },
   })),
@@ -206,7 +206,7 @@ export const BAND_PRESET = {
       when: { all: [{ hand: 'right' }, { feature: 'pulseBpm', gt: 0 }] },
       input: 'pulseBpm',
       map: { inRange: [64.8, 145.8], outRange: [0.72, 1.62] },
-      smoothing: 0.14,
+      smoothing: 0.21,
       ui: { text: '右手打拍：速度跟随拍点' },
     },
     {
@@ -216,7 +216,7 @@ export const BAND_PRESET = {
       when: { hand: 'left', pose: 'open' },
       input: 'leftHeight',
       map: { inRange: [0.22, 0.88], outRange: [0, 1] },
-      smoothing: 0.12,
+      smoothing: 0.18,
       ui: { text: '左手张开抬高：乐队更激昂' },
     },
     {

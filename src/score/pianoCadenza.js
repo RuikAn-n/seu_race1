@@ -1,6 +1,6 @@
 import { BIG_BAND_SECTIONS } from '../config/bigBand.js';
 import { PIANO_CADENZA_SCENE } from './form.js';
-import { nearest, voiceLead } from './harmony.js';
+import { n } from './harmony.js';
 import {
   THIRD, abcLength, cadenzaAbc, changesOf, createRubato, createSoloWriter, melodyBar, performNotes, speller, writeLine,
 } from './cadenza.js';
@@ -50,17 +50,23 @@ const writeRightHand = () => {
   });
 };
 
-/** Shell voicings: a root in the bass, the third and seventh above it, held through each change. */
-const writeLeftHand = () => {
-  let voices = [];
-  return CHANGES.flatMap(({ start, length, chord }) => {
-    voices = voiceLead(voices, chord.guide, [52, 65]);
-    const root = nearest(43, [chord.root]);
-    return [root, ...voices].map((pitch, index) => ({
-      beat: start, length, pitch, hand: 'lh', velocity: index === 0 ? 58 : 50,
-    }));
-  });
+/** One hand can reach each grip. Leave the altered dominant's root to
+ * the bass so the right hand can descend through D#4, D4 and C4. */
+const LEFT = {
+  Dmaj9: ['D3', 'F#3', 'A3'],
+  Bm9: ['B2', 'D3', 'A3'],
+  'Gmaj7#11': ['B2', 'F#3', 'A3'],
+  'F#m11': ['B2', 'E3', 'A3'],
+  B13b9: ['B2', 'D#3', 'A3'],
+  Em9: ['B2', 'E3', 'G3'],
+  A13: ['C#3', 'G3', 'B3'],
+  B7alt: ['D#3', 'G3', 'A3'],
+  A7alt: ['A2', 'C#3', 'G3'],
 };
+const writeLeftHand = () => CHANGES.flatMap(({ start, length, chord }) =>
+  LEFT[chord.symbol].map((key, index) => ({
+    beat: start, length, pitch: n(key), hand: 'lh', velocity: index === 0 ? 54 : 49,
+  })));
 
 const NOTES = [...writeRightHand(), ...writeLeftHand()].sort((a, b) => a.beat - b.beat);
 const RIGHT_HAND = NOTES.filter((note) => note.hand === 'rh');
@@ -90,10 +96,10 @@ export const PIANO_CADENZA = {
   /** Every note, in beats from the top. */
   notes: NOTES,
   /** The written part: a grand staff, chord symbols over the right hand. */
-  abc: () => cadenzaAbc([
+  abc: (barsPerLine) => cadenzaAbc([
     { id: 'RH', clef: 'treble', bar: (bar) => melodyBar(RIGHT_HAND, CHANGES, bar) },
     { id: 'LH', clef: 'bass', bar: leftHandBar },
-  ]),
+  ], barsPerLine),
   /** The notes in context time from `startTime`: the left hand holds legato, the right hand breathes a little. */
   perform: (startTime) => performNotes(NOTES, rubato, startTime, channel, (note) => (note.hand === 'lh' ? 0.98 : 0.92)),
 };

@@ -1,27 +1,22 @@
-// Writes logic/bigband-template.mid: one named track per big band part.
-// Usage: node scripts/export-bigband-midi.js
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { BIG_BAND_PARTS, TIERS } from '../src/config/bigBand.js';
+// Usage: npm run export:midi
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { SWING_BPM } from '../src/config/bigBand.js';
 import { PROJECT } from '../src/config/project.js';
-import { renderArrangement } from '../src/score/bigBandScore.js';
+import { auditionNotes } from '../src/score/bigBandScore.js';
+import { logicTracks } from '../src/score/logicScore.js';
 import { writeMidiFile } from '../src/score/smf.js';
 
-// One walk through the material, quiet to shout, so every track has notes to audition:
-// head whispered, head stated, bridge with answers, head shouted.
-const BIG_BAND_EVENTS = renderArrangement([
-  { scene: 'A', levels: TIERS[0].levels },
-  { scene: 'A', levels: TIERS[1].levels },
-  { scene: 'B', levels: TIERS[2].levels },
-  { scene: 'A', levels: TIERS[3].levels },
-]);
+const [mode, output] = process.argv.slice(2);
+if (mode && (!['--mix', '--faders'].includes(mode) || !output)) {
+  throw new Error('Usage: npm run export:midi [-- --mix|--faders destination.mid]');
+}
+const tracks = logicTracks(auditionNotes(), { mix: mode === '--mix', fadersOnly: mode === '--faders' });
 
-const tracks = BIG_BAND_PARTS.map((part) => ({
-  name: part.name,
-  channel: part.channel,
-  notes: BIG_BAND_EVENTS.filter((event) => event.part === part.id),
-}));
-
-const url = new URL('../logic/bigband-template.mid', import.meta.url);
+const url = mode ? pathToFileURL(resolve(output)) : new URL('../logic/bigband-template.mid', import.meta.url);
+const bytes = writeMidiFile({ bpm: SWING_BPM, beatsPerBar: PROJECT.beatsPerBar, tracks });
 mkdirSync(new URL('.', url), { recursive: true });
-writeFileSync(url, writeMidiFile({ bpm: PROJECT.bpm, beatsPerBar: PROJECT.beatsPerBar, tracks }));
-console.log(`wrote ${url.pathname}: ${tracks.length} tracks, ${BIG_BAND_EVENTS.length} notes`);
+if (!existsSync(url) || !readFileSync(url).equals(bytes)) writeFileSync(url, bytes, { flag: mode ? 'wx' : 'w' });
+const count = (field) => tracks.reduce((sum, track) => sum + track[field].length, 0);
+console.log(`After Hours • ${SWING_BPM} BPM • ${tracks.length} tracks • ${count('notes')} notes & switches • ${count('controls')} controls`);

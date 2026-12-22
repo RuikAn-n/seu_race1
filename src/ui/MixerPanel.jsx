@@ -1,9 +1,9 @@
 import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
 import { CONDUCTING, PROJECT } from '../config/project.js';
-import { cadenzaById, cadenzaForScene } from '../score/cadenzas.js';
+import { cadenzaForScene } from '../score/cadenzas.js';
+import { PLAYING_ROLE, selectSoloSection, selectSounding } from './bandText.js';
 import { KEYS, SCENES, keyById } from '../score/form.js';
 import { transposeSymbol, transposeText } from '../score/harmony.js';
-import { CadenzaPanel } from './CadenzaPanel.jsx';
 import { formatTime } from '../lib/math.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
@@ -34,11 +34,9 @@ const selectStandby = (state) => state.standby;
 const selectCountIn = (state) => state.countIn;
 const selectTakeRecording = (state) => state.takeRecording;
 const selectTakeSeconds = (state) => state.takeSeconds;
-const selectCadenzaPhase = (state) => state.cadenzaPhase;
-const selectCadenzaSoloist = (state) => state.cadenzaSoloist;
 
 /** The changes of the chorus being played, with the bar the band is in. */
-function LeadSheet() {
+export function LeadSheet() {
   const session = useSession();
   const scene = useSessionState(selectScene);
   const pendingScene = useSessionState(selectPendingScene);
@@ -61,6 +59,7 @@ function LeadSheet() {
             type="button"
             className={`scene-tab ${item.id === scene ? 'is-current' : ''} ${item.id === pendingScene ? 'is-pending' : ''}`}
             aria-pressed={item.id === scene}
+            disabled={cadenzaPlaying}
             onClick={() => session.setScene(item.id)}
           >
             <strong>{item.id}</strong>
@@ -86,7 +85,7 @@ function LeadSheet() {
         {cadenza && (
           <div className="scene-tab is-current is-cadenza" aria-current="true">
             <strong>{cadenza.scene.id}</strong>
-            <span>{cadenza.scene.name}<small>{cadenza.scene.key} · 乐队铺底</small></span>
+            <span>{cadenza.scene.name}<small>{cadenza.scene.key} · 乐队接句</small></span>
           </div>
         )}
       </div>
@@ -113,8 +112,7 @@ function Passages({ section }) {
   const level = useSessionState(selectLevels)[section.id];
   const pending = useSessionState(selectPendingLevels)[section.id];
   const pinned = useSessionState(selectPins)[section.id] != null;
-  const soloist = cadenzaById(useSessionState(selectCadenzaSoloist));
-  const soloing = useSessionState(selectCadenzaPhase) === 'playing' && section.id === soloist.sectionId;
+  const soloing = useSessionState(selectSoloSection) === section.id;
   const guest = useSessionState(selectGuest);
   const guided = Boolean(guest?.sections.includes(section.id)) && !soloing;
   return (
@@ -127,7 +125,7 @@ function Passages({ section }) {
               className={`passage ${level === index + 1 ? 'is-current' : ''} ${pending === index + 1 && pending !== level ? 'is-pending' : ''}`}
               aria-pressed={level === index + 1}
               aria-label={`${section.name}第 ${index + 1} 乐段：${passage.name}`}
-              disabled={guided}
+              disabled={guided || soloing}
               onClick={() => session.setSectionLevel(section.id, index + 1)}
             >
               <span className="passage-number">{index + 1}</span>
@@ -141,7 +139,7 @@ function Passages({ section }) {
         {soloing
           ? <span className="is-soloing">华彩独奏中 · 不受手势控制</span>
           : guided
-          ? <span className="is-guest">第二位指挥带领 · 手越高越响</span>
+          ? <span className="is-guest">第二位指挥{guest.lead === section.id ? ' · 领奏' : '带领'}</span>
           : pinned
           ? <button type="button" className="release" onClick={() => session.releaseSection(section.id)}>指挥指定 · 交还乐队</button>
           : <span>跟随全队强度</span>}
@@ -151,7 +149,7 @@ function Passages({ section }) {
   );
 }
 
-function EngineSwitch() {
+export function EngineSwitch() {
   const session = useSession();
   const engine = useSessionState(selectEngine);
   const midiSupported = useSessionState(selectMidiSupported);
@@ -237,85 +235,22 @@ function RecordButton({ band }) {
   );
 }
 
-export function MixerPanel() {
+export function Transport() {
   const session = useSession();
   const band = useSessionState(selectEngine) === 'midi';
-  const levels = useSessionState(selectLevels);
   const standby = useSessionState(selectStandby);
   const countIn = useSessionState(selectCountIn);
-  const tracks = useSessionState(selectTracks);
-  const selectedTrackIds = useSessionState(selectSelected);
-  const activeTrackIds = useSessionState(selectActive);
   const isPlaying = useSessionState(selectIsPlaying);
   const playhead = useSessionState(selectPlayhead);
   const audioNotice = useSessionState(selectAudioNotice);
   const loopSeconds = useSessionState(selectLoopSeconds);
+  const bar = useSessionState(selectBar);
+  const beat = useSessionState(selectBeat);
 
   const currentTime = playhead * loopSeconds;
 
   return (
-    <section
-      className="panel mixer-panel"
-      aria-labelledby="tracks-title"
-      data-audio-engine="web-audio"
-      data-pitch-engine="soundtouch-audioworklet"
-      data-active-track-count={activeTrackIds.length}
-      data-playing={isPlaying}
-      data-transport-position={currentTime.toFixed(3)}
-    >
-      <div className="mixer-header">
-        <div>
-          <div className="panel-kicker">THE BANDSTAND</div>
-          <h2 id="tracks-title">{band ? '乐队席 · 每组三个乐段，随你搭配' : '选择进入现场的音轨'}</h2>
-        </div>
-        <div className="mixer-meta">
-          <span>{band ? `${tracks.filter((track) => levels[track.id] > 0).length} / ${tracks.length} 组在演奏` : `${selectedTrackIds.length} / ${tracks.length} ARMED`}</span>
-          <span className="meta-divider" />
-          <span>{band ? `每段 ${PROJECT.loopBars} 小节` : `LOOP LENGTH ${formatTime(loopSeconds)}`}</span>
-        </div>
-      </div>
-
-      <EngineSwitch />
-
-      {band && <LeadSheet />}
-
-      {band && <CadenzaPanel />}
-
-      <div className={`track-grid ${band ? 'is-band' : ''}`}>
-        {tracks.map((track) => {
-          const isSelected = band ? levels[track.id] > 0 : selectedTrackIds.includes(track.id);
-          return (
-            <div className={`stand ${isSelected ? 'is-playing' : ''}`} key={track.id} style={{ '--track-color': track.color }} data-level={band ? levels[track.id] : undefined}>
-            <button
-              className={`track-card ${isSelected ? 'is-selected' : ''}`}
-              title={band ? (isSelected ? '点按：这一组收住' : '点按：这一组进入') : undefined}
-              type="button"
-              onClick={() => session.toggleTrack(track.id)}
-              aria-pressed={isSelected}
-              data-track-id={track.id}
-              data-track-active={activeTrackIds.includes(track.id)}
-              data-track-phase={isSelected && isPlaying ? currentTime.toFixed(3) : ''}
-            >
-              <div className="track-card-top">
-                <span className="track-index">{track.index}</span>
-                <span className={`track-check ${isSelected ? 'is-checked' : ''}`} aria-hidden="true">
-                  {isSelected && <Check size={13} strokeWidth={2.6} />}
-                </span>
-              </div>
-              <div className="track-name">{track.name}</div>
-              <div className="track-english">{track.english}</div>
-              <div className="track-card-bottom">
-                <span className="track-role">{track.role}</span>
-                <span className="track-duration">{band ? `${track.parts.length} 人` : `${loopSeconds.toFixed(1)}s · ${PROJECT.bpm} BPM`}</span>
-              </div>
-              <span className="track-color-bar" />
-            </button>
-            {band && <Passages section={track} />}
-            </div>
-          );
-        })}
-      </div>
-
+    <>
       <div className="transport-row">
         <div className="transport-main">
           <button className="transport-button" type="button" onClick={() => session.stopPlayback(true)} aria-label="回到开头" title="回到开头">
@@ -343,13 +278,97 @@ export function MixerPanel() {
           )}
         </div>
         <div className="timeline-wrap" aria-label="播放进度">
-          <div className="timeline-labels"><span>{formatTime(currentTime)}</span><span>{formatTime(loopSeconds)}</span></div>
+          <div className="timeline-labels">
+            <span>{band ? `第 ${bar + 1} 小节 · 第 ${beat + 1} 拍` : formatTime(currentTime)}</span>
+            <span>{band ? `${PROJECT.loopBars} 小节` : formatTime(loopSeconds)}</span>
+          </div>
           <div className="timeline"><span className="timeline-progress" style={{ width: `${playhead * 100}%` }} /><span className="timeline-thumb" style={{ left: `${playhead * 100}%` }} /></div>
         </div>
         <div className="transport-status">{standby ? '看你的预备拍…' : isPlaying ? (band ? '乐队演奏中' : 'ALL SELECTED TRACKS LOOPING') : 'READY TO PLAY'}</div>
       </div>
 
       {audioNotice && <div className="audio-notice"><CircleAlert size={14} /> {audioNotice}</div>}
+    </>
+  );
+}
+
+export function MixerPanel() {
+  const session = useSession();
+  const band = useSessionState(selectEngine) === 'midi';
+  const levels = useSessionState(selectLevels);
+  const tracks = useSessionState(selectTracks);
+  const selectedTrackIds = useSessionState(selectSelected);
+  const activeTrackIds = useSessionState(selectActive);
+  const isPlaying = useSessionState(selectIsPlaying);
+  const playhead = useSessionState(selectPlayhead);
+  const loopSeconds = useSessionState(selectLoopSeconds);
+  const sounding = useSessionState(selectSounding);
+  const guest = useSessionState(selectGuest);
+  const soloist = useSessionState(selectSoloSection);
+
+  const currentTime = playhead * loopSeconds;
+
+  return (
+    <section
+      className="panel mixer-panel"
+      aria-labelledby="tracks-title"
+      data-audio-engine="web-audio"
+      data-pitch-engine="soundtouch-audioworklet"
+      data-active-track-count={activeTrackIds.length}
+      data-playing={isPlaying}
+      data-transport-position={currentTime.toFixed(3)}
+    >
+      <div className="mixer-header">
+        <div>
+          <div className="panel-kicker">THE BANDSTAND</div>
+          <h2 id="tracks-title">{band ? 'After Hours · 爵士大乐队' : '选择进入现场的音轨'}</h2>
+        </div>
+        <div className="mixer-meta">
+          <span>{band ? `${tracks.filter((track) => levels[track.id] > 0 || track.id === soloist).length} / ${tracks.length} 组待命或演奏` : `${selectedTrackIds.length} / ${tracks.length} ARMED`}</span>
+          <span className="meta-divider" />
+          <span>{band ? `每段 ${PROJECT.loopBars} 小节` : `LOOP LENGTH ${formatTime(loopSeconds)}`}</span>
+        </div>
+      </div>
+
+      <div className={`track-grid ${band ? 'is-band' : ''}`}>
+        {tracks.map((track) => {
+          const isSelected = band ? levels[track.id] > 0 || soloist === track.id : selectedTrackIds.includes(track.id);
+          const hit = band && sounding[track.id];
+          return (
+            <div className={`stand ${isSelected ? 'is-playing' : ''}`} key={track.id} style={{ '--track-color': track.color }} data-level={band ? levels[track.id] : undefined}>
+            <button
+              className={`track-card ${isSelected ? 'is-selected' : ''}`}
+              disabled={band && (soloist === track.id || guest?.sections.includes(track.id))}
+              data-attack={hit?.kind}
+              title={band ? (isSelected ? '点按：这一组收住' : '点按：这一组进入') : undefined}
+              type="button"
+              onClick={() => session.toggleTrack(track.id)}
+              aria-pressed={isSelected}
+              data-track-id={track.id}
+              data-track-active={activeTrackIds.includes(track.id)}
+              data-track-phase={isSelected && isPlaying ? currentTime.toFixed(3) : ''}
+            >
+              <div className="track-card-top">
+                <span className="track-index">{track.index}</span>
+                <span className={`track-check ${isSelected ? 'is-checked' : ''}`} aria-hidden="true">
+                  {isSelected && <Check size={13} strokeWidth={2.6} />}
+                </span>
+              </div>
+              <div className="track-name">{track.name}</div>
+              <div className="track-english">{track.english}</div>
+              <div className="track-card-bottom">
+                <span className="track-role">{hit ? PLAYING_ROLE[hit.kind] : track.role}</span>
+                <span className="track-duration">{band ? `${track.parts.length} 人` : `${loopSeconds.toFixed(1)}s · ${PROJECT.bpm} BPM`}</span>
+              </div>
+              <span className="track-color-bar" />
+            </button>
+            {band && <Passages section={track} />}
+            </div>
+          );
+        })}
+      </div>
+
+      {!band && <Transport />}
     </section>
   );
 }

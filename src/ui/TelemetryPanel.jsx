@@ -1,13 +1,15 @@
 import { PARAMS, PROJECT } from '../config/project.js';
-import { TIERS } from '../config/bigBand.js';
+import { SWING_BPM, TIERS } from '../config/bigBand.js';
 import { clamp } from '../lib/math.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
-import { POSE_LABELS, intentText, zoneName } from './bandText.js';
+import { POSE_LABELS, intentText, selectSoloSection, zoneName } from './bandText.js';
 import { useSession, useSessionState } from './SessionContext.js';
 
 const selectEngine = (state) => state.engine;
 const selectGestureLabel = (state) => state.gestureLabel;
 const selectTempo = (state) => state.tempo;
+const selectGuest = (state) => state.guest;
+const selectGuestPreview = (state) => state.guestPreview;
 const selectVolume = (state) => state.volume;
 const selectRightSpeed = (state) => state.rightSpeed;
 const selectLeftHeight = (state) => state.leftHeight;
@@ -112,6 +114,11 @@ function TierLadder() {
 function BandDesk() {
   const leftPose = useSessionState(selectLeftPose);
   const leftZone = useSessionState(selectLeftZone);
+  const guest = useSessionState(selectGuest);
+  const preview = useSessionState(selectGuestPreview);
+  const solo = useSessionState(selectSoloSection);
+  const cue = preview ?? guest;
+  const target = zoneName(cue?.lead) || (solo === 'saxes' ? '铜管两组' : '管乐三组');
   return (
     <>
       <BeatFigure />
@@ -121,8 +128,18 @@ function BandDesk() {
       </div>
       <div className="pose-row" data-left-pose={leftPose} data-left-zone={leftZone ?? ''}>
         <span>左手 · 当前识别</span>
-        <strong>{leftPose ? `${POSE_LABELS[leftPose] ?? '未识别'}${leftZone ? ` → ${zoneName(leftZone)}` : ''}` : '未检测到'}</strong>
+        <strong>{leftPose ? `${POSE_LABELS[leftPose] ?? '未识别'}${leftPose === 'open' ? ' → 全队力度' : leftZone ? ` → ${zoneName(leftZone)}` : ''}` : '未检测到'}</strong>
       </div>
+      {cue && (
+        <div className="guest-desk" data-guest-target={cue.lead ?? 'all'} data-arming={Boolean(preview)}>
+          <div className="pose-row">
+            <span>第二位指挥{preview ? ' · 确认中' : ''}</span>
+            <strong>{cue.level ? `${target} · 第 ${cue.level} 档` : '收住管乐'}</strong>
+          </div>
+          <div className="guest-progress" style={{ '--hold': preview?.progress ?? 1 }} />
+          <small>{solo === 'saxes' ? '萨克斯独奏中，一指让长号回应' : '一指萨克斯 · 二指小号 · 三指长号'}</small>
+        </div>
+      )}
     </>
   );
 }
@@ -176,6 +193,8 @@ export function TelemetryPanel() {
   const pendingTier = useSessionState(selectPendingTier);
   const pendingLevels = useSessionState(selectPendingLevels);
   const band = engine === 'midi';
+  const baseTempo = band ? SWING_BPM : PROJECT.bpm;
+  const pending = pendingRules.find((id) => id && !id.startsWith('cadenza')) ?? pendingRules[0];
   const context = { pendingTier, pendingLevels };
 
   return (
@@ -191,7 +210,7 @@ export function TelemetryPanel() {
       <div className="tempo-display">
         <div className="metric-label">TEMPO</div>
         <div className="tempo-number">{Math.round(PROJECT.bpm * tempo)}<span>BPM</span></div>
-        <div className="tempo-note">基准 {PROJECT.bpm} BPM · {tempo.toFixed(2)}×</div>
+        <div className="tempo-note">基准 {baseTempo} BPM · {(tempo * PROJECT.bpm / baseTempo).toFixed(2)}×</div>
       </div>
 
       {band ? <BandDesk /> : <StemsDesk />}
@@ -210,8 +229,8 @@ export function TelemetryPanel() {
       </label>
 
       <div className="rule-status" title={presetLabel}>
-        {pendingRules[0]
-          ? <>即将执行：<strong>{intentText(pendingRules[0], engine, context)}</strong></>
+        {pending
+          ? <>即将执行 <strong>{intentText(pending, engine, context)}</strong></>
           : lastTrigger
             ? <>最近执行：{intentText(lastTrigger.ruleId, engine)}</>
             : presetLabel}
