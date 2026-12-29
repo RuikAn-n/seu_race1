@@ -247,3 +247,12 @@
   .beat-row-dots { gap: 2px; }
   .beat-row-dots i { width: 7px; }
 }
+
+.topbar .engine-hint input {
+  width: 52px; color: var(--brass-hi); background: var(--panel-raised); border: 1px solid var(--line); padding: 5px;
+}
+@media (min-width: 761px) and (max-width: 1320px) {
+  .topbar { grid-template-columns: auto 1fr; height: auto; min-height: 56px; padding-block: 5px; }
+  .topbar-meta { display: none; }
+  .topbar .engine-row { justify-content: flex-end; }
+}

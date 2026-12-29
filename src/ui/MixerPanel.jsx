@@ -1,4 +1,5 @@
 import { Check, Circle, CircleAlert, Hand, Pause, Play, RotateCcw, Square } from 'lucide-react';
+import { LOCAL_PORT_ID, MAX_OUTPUT_LATENCY_MS } from '../config/generalMidi.js';
 import { CONDUCTING, PROJECT } from '../config/project.js';
 import { cadenzaForScene } from '../score/cadenzas.js';
 import { PLAYING_ROLE, selectSoloSection, selectSounding } from './bandText.js';
@@ -156,10 +157,18 @@ export function EngineSwitch() {
   const midiConnecting = useSessionState(selectMidiConnecting);
   const midiPorts = useSessionState(selectMidiPorts);
   const midiPortId = useSessionState(selectMidiPortId);
+  const win = useSessionState(s => s.windowsBand);
+  const latency = useSessionState(s => s.latencyMs);
+  const busy = useSessionState(selectTakeRecording);
+  const playing = useSessionState(selectIsPlaying);
 
   return (
     <div className="engine-row" data-engine={engine}>
-      <span className="engine-label">音源</span>
+      <button type="button" className={'engine-option' + (win ? ' is-selected' : '')}
+        aria-pressed={win} disabled={midiConnecting || busy}
+        onClick={() => session.setEngine('midi', true)}>
+        Windows 大乐队
+      </button>
       <button
         type="button"
         className={`engine-option ${engine === 'stems' ? 'is-selected' : ''}`}
@@ -170,25 +179,30 @@ export function EngineSwitch() {
       </button>
       <button
         type="button"
-        className={`engine-option ${engine === 'midi' ? 'is-selected' : ''}`}
-        aria-pressed={engine === 'midi'}
+        className={`engine-option ${engine === 'midi' && !win ? 'is-selected' : ''}`}
+        aria-pressed={engine === 'midi' && !win}
         disabled={!midiSupported || midiConnecting}
         title={midiSupported ? '通过 MIDI 驱动 Logic Pro 爵士大乐队' : '此浏览器不支持 Web MIDI，请使用 Chrome 或 Edge'}
         onClick={() => session.setEngine('midi')}
       >
-        {midiConnecting ? '正在连接…' : 'Logic 大乐队 (MIDI)'}
+        Logic 大乐队 (MIDI)
       </button>
+      {midiConnecting && <span className="engine-hint" role="status">正在连接…</span>}
       {engine === 'midi' && (
         <select
           className="engine-port"
           aria-label="MIDI 输出端口"
+          disabled={busy || midiConnecting}
           value={midiPortId ?? ''}
           onChange={(event) => session.selectMidiPort(event.target.value)}
         >
+          {!midiPortId && <option value="">选择输出端口</option>}
           {midiPorts.map((port) => <option key={port.id} value={port.id}>{port.name}</option>)}
         </select>
       )}
-      {!midiSupported && <span className="engine-hint">当前浏览器不支持 Web MIDI，内置音轨可正常使用</span>}
+      {win && midiPortId && midiPortId !== LOCAL_PORT_ID &&
+        <label className="engine-hint" title="停播后调节。声音偏慢时可增大补偿">补偿 <input aria-label="延迟补偿" type="number" min="0" max={MAX_OUTPUT_LATENCY_MS} step="5"
+          disabled={busy || playing} value={latency} onChange={e => session.setLatency(e.target.value)} /> ms</label>}
     </div>
   );
 }
@@ -227,7 +241,7 @@ function RecordButton({ band }) {
       type="button"
       onClick={toggle}
       aria-pressed={recording}
-      title={band ? '把这次指挥录成 MIDI 文件：发给 Logic 的每条消息原样保存，拖回 Logic 模板即可重放' : '把这次指挥录成 WAV 音频：和你听到的完全一样'}
+      title={band ? '把这次指挥录成 MIDI 文件：保留通道和演奏时间，Windows 模式包含乐器设置' : '把这次指挥录成 WAV 音频：和你听到的完全一样'}
     >
       <Circle size={13} fill="currentColor" />
       <span>{recording ? `停止并下载 ${formatTime(seconds)}` : band ? '录制 MIDI' : '录制 WAV'}</span>

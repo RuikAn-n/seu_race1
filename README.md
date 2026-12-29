@@ -4,20 +4,25 @@
 
 本项目对应比赛的“数字交互类”方向，重点放在核心玩法、交互反馈和完整体验：动作不是界面上的装饰，而是直接决定音乐的速度、力度和配器。
 
-## 两种音源
+## 三种音源
 
-在页面的「音源」一栏切换：
+在页面顶部选择音源。
 
 | 音源 | 内容 | 运行条件 |
 |---|---|---|
 | **内置音轨** | 三条 8 小节、90 BPM 的循环：工作室大钢琴、新灵魂乐、根源直立 | 任何支持 Web Audio 的浏览器 |
+| **Windows 大乐队** | 《After Hours》· 6 组 16 轨，共用 Logic 版的编曲和手势 | Edge 或 Chrome，本机合成或 VirtualMIDISynth，见 [Windows 配置](docs/windows-gm.md) |
 | **Logic 大乐队 (MIDI)** | 《After Hours》· 114 BPM · 6 组 16 轨。A 主题与 B 桥段各 8 小节，每组有三种写法，另有钢琴和萨克斯华彩 | macOS + Logic Pro + Chrome 或 Edge，通过 IAC 总线发送 MIDI，配置见 [docs/logic-setup.md](docs/logic-setup.md) |
 
-不满足 MIDI 条件时，页面会自动停留在内置音轨，可以照常演示。Windows 上也可以用 loopMIDI 建虚拟端口，接到其他 DAW 或音源。
+Windows 首次运行源码时，安装依赖后执行一次 `npm run prepare:windows`。没有外接音源或拒绝 MIDI 权限时，「Windows 大乐队」会使用本机的 GeneralUser GS。
 
 ## 怎么指挥
 
-### Logic 大乐队
+### 大乐队
+
+Windows 选择「Windows 大乐队」，确认端口显示「本机合成 · GeneralUser GS」或已配置的 VirtualMIDISynth，再点「开始循环」。
+
+**macOS 与 Logic**
 
 本机的 `~/Music/Logic/BigBand-Audition/` 下有两种用法。打开 `After Hours - Final.logicx` 可编辑 32 小节 AABA 总谱、声部分句和推子自动化。现场指挥用 `After Hours - Live.logicx`，在 Logic 中点亮 16 轨的 R，保持时间线停止，再在网页上选择「Logic 大乐队 (MIDI)」和 IAC 端口。`After Hours - Mix.wav` 可以直接试听。
 
@@ -48,9 +53,10 @@
 | 音源 | 按钮 | 下载的文件 |
 |---|---|---|
 | 内置音轨 | 「录制 WAV」 | 16 位 WAV 音频，和听到的完全一样，包括每次变速和音轨的加入、撤出 |
+| Windows 大乐队 | 「录制 MIDI」 | 包含 GM 乐器、鼓组和混音设置，可用 GeneralUser GS 回放 |
 | Logic 大乐队 (MIDI) | 「录制 MIDI」 | 保留实际时序、16 通道、奏法键和控制器的标准 MIDI 文件，适合用同一套 Logic 音源回放 |
 
-- 录制的 MIDI 以固定 120 BPM 保存真实经过的秒数，保留指挥变速和自由速度。回放时使用空白的 Live 工程副本和文件自带的速度。普通 GM 播放器可能把奏法键当成低音播放。
+- 录制的 MIDI 以固定 120 BPM 保存真实经过的秒数，保留指挥变速和自由速度。Logic 版的录音请用空白的 Live 工程副本和文件自带的速度回放，普通 GM 播放器可能把 Logic 奏法键当成低音播放。
 - 单次最长录 5 分钟，到时自动停止；录制中不能切换音源。
 
 ## 当前进度
@@ -70,7 +76,7 @@
 | 计划 | 状态 |
 |---|---|
 | 1. 多人识别与复调 | **已完成第一版**：最多识别两个人（四只手）。先来的是主指挥，后来的人带领管乐三组，能点一个声部领奏并让另一组接句。只识别手的位置和手势 |
-| 2. 阈值、特定手势、音色和转调 | **已完成**：手势规则、防抖、冷却、小节量化、强度档位换配器、A/B 曲段切换，以及在乐句边界转调（D ↔ E♭，Logic 大乐队模式） |
+| 2. 阈值、特定手势、音色和转调 | **已完成**：手势规则、防抖、冷却、小节量化、强度档位换配器、A/B 曲段切换，以及在乐句边界转调（D ↔ E♭，两种大乐队模式） |
 | 3. 长乐句与循环乐段同步播放 | **大部分完成**：每组可在摇摆拍点选段，曲段在乐句边界切换。8 小节钢琴或萨克斯华彩在乐句交界进入，每两小节核对拍点，末小节对齐合奏 |
 
 ## 技术结构
@@ -83,7 +89,7 @@
   -> session/    ConductorSession：把各层连起来，管理乐队状态；CadenzaController：华彩的流程
   -> scheduler/  把触发动作量化到摇摆八分音符、拍、小节、乐句
   -> transport/  统一的音乐时间（bar:beat:tick）和速度
-  -> renderers/  StemRenderer（内置音轨）/ MidiRenderer（Web MIDI）
+  -> renderers/  StemRenderer（内置音轨）/ MidiRenderer（Web MIDI 或本机合成）
   -> ui/         React 界面，只订阅状态、调用 session 的命令
 ```
 
@@ -113,7 +119,9 @@ npm run dev
 | 命令 | 作用 |
 |---|---|
 | `npm test` | 运行单元测试 |
-| `npm run test:e2e` | 运行端到端测试；第一次运行前先执行 `npx playwright install chromium` |
+| `npm run prepare:windows` | 下载或复用已校验的 GeneralUser GS 音色库，准备本机合成 |
+| `npm run build:windows` | 在 Windows 构建可离线演示的版本，需要 Go 1.24 或更高版本 |
+| `npm run test:e2e` | 自动准备本机音色并运行端到端测试；第一次运行前先执行 `npx playwright install chromium` |
 | `npm run build` | 构建生产版本 |
 | `npm run export:midi` | 重新生成 `logic/bigband-template.mid` |
 | `npm run export:midi -- --mix new-take.mid` | 另存带 CC7 音量、CC10 声像的总谱，使用新文件名 |
