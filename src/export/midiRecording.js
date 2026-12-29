@@ -3,10 +3,9 @@
  * Standard MIDI File (format 0), so a conducted take of the big band can be
  * kept, shared, or dragged back into Logic.
  *
- * The file is a faithful copy of what went to the port: the Studio Horns
- * keyswitches are kept and nothing is added, so played through the Logic
- * template it sounds as the performance did. (A plain GM player will not pick
- * the right instruments and will sound the keyswitches as very low notes.)
+ * The session passes through Logic articulations on the IAC bus. GM takes
+ * start with the current instruments and controllers, even when recording
+ * starts in the middle of a performance.
  * Time is real time: the file runs at a fixed 120 BPM with
  * TICKS_PER_SECOND ticks per second, whatever tempo the conductor took.
  */

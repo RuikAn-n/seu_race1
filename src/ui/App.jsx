@@ -50,7 +50,7 @@ function Shell() {
               <h1 id="project-title">你来<em>指挥</em>，<br />乐队跟你<em>摇摆</em>。</h1>
             </div>
             <div className="bill-copy">
-              <p>右手打拍，左手抬高控制音量，握拳撤出钢琴，食指召回钢琴。切换上方的 Logic 大乐队，试试随机华彩。</p>
+              <p>右手打拍，左手抬高控制音量，握拳撤出钢琴，食指召回钢琴。切换到任一大乐队音源，试试随机华彩。</p>
               <ul className="bill-facts">
                 <li><strong>{PROJECT.bpm}</strong> BPM 中速摇摆</li>
                 <li><strong>3</strong> 条音轨</li>

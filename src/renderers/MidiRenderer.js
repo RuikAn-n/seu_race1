@@ -1,3 +1,5 @@
+import { generalMidiSetup, GM_VOLUME_TRIM, MAX_OUTPUT_LATENCY_MS } from '../config/generalMidi.js';
+import { LocalPort } from './LocalPort.js';
 import { clamp } from '../lib/math.js';
 
 const NOTE_ON = 0x90;
@@ -28,8 +30,7 @@ const defaultTimers = () => {
 };
 
 /**
- * Plays the score through a Web MIDI output; the sound itself comes from
- * whatever listens on that port (Logic Pro through the IAC bus).
+ * Plays the score through Web MIDI or a local SoundFont synthesizer.
  *
  * Same interface as StemRenderer, so the session, transport and scheduler do
  * not care which engine is active. Tempo needs no time-stretching: only the
@@ -126,6 +127,11 @@ export class MidiRenderer {
     this.transport = transport;
     this.loopSeconds = loopSeconds;
     this.lookAhead = lookAhead;
+    this.baseAhead = lookAhead;
+    this.latency = 0;
+    this.gm = false;
+    this.local = new LocalPort();
+    this.controllers = new Map();
     this.intervalMs = intervalMs;
     this.requestAccess = requestAccess;
     this.timers = timers;
@@ -158,7 +164,7 @@ export class MidiRenderer {
 
   // ── ports ─────────────────────────────────────────────────────────────
 
-  async connect() {
+  async connect(autoSelect = true) {
     if (!this.access) {
       this.access = await this.requestAccess();
       this.access.onstatechange = () => {
@@ -166,7 +172,7 @@ export class MidiRenderer {
         this.onPortsChanged?.();
       };
     }
-    if (!this.output) this.selectPort(pickPort(this.listPorts())?.id);
+    if (autoSelect && !this.output) this.selectPort(pickPort(this.listPorts())?.id);
     return this.listPorts();
   }
 
@@ -175,9 +181,32 @@ export class MidiRenderer {
     return [...this.access.outputs.values()].map(({ id, name }) => ({ id, name }));
   }
 
-  selectPort(id) {
+  setLatency(ms) {
+    this.latency = this.gm && this.output !== this.local ? clamp(Number(ms) || 0, 0, MAX_OUTPUT_LATENCY_MS) / 1000 : 0;
+    this.lookAhead = this.baseAhead + this.latency;
+  }
+
+  setupGM() {
+    if (!this.gm || !this.output) return;
+    for (const msg of generalMidiSetup()) this.send(msg, this.now);
+  }
+
+  // Capture the current patch and mix even if recording begins mid-phrase.
+  recordingSetup() {
+    if (!this.gm) return [];
+    return [...generalMidiSetup(), ...this.controllers.values()];
+  }
+
+  selectPort(id, gm = this.gm, latency = 0) {
     this.silence();
-    this.output = (id && this.access?.outputs.get(id)) || null;
+    this.output = id === this.local.id ? this.local : (id && this.access?.outputs.get(id)) || null;
+    this.gm = gm;
+    this.controllers.clear();
+    this.keyswitches.clear();
+    this.expression.clear();
+    this.lastExpression = -1;
+    this.setLatency(latency);
+    this.setupGM();
     return this.portId;
   }
 
@@ -189,6 +218,8 @@ export class MidiRenderer {
 
   async ready() {
     if (!this.output) throw new Error('No MIDI output selected');
+    if (this.output === this.local) await this.local.prepare();
+    this.setupGM();
     this.sendExpression(true);
     return this;
   }
@@ -203,7 +234,15 @@ export class MidiRenderer {
 
   send(bytes, time) {
     const at = Math.max(time, this.clock());
-    this.output?.send(bytes, at * 1000);
+    if (this.gm && (bytes[0] & 0xf0) === CONTROL_CHANGE) {
+      const channel = bytes[0] & 15;
+      if (bytes[1] === 7) {
+        // Keep the score's fader motion while balancing GeneralUser's sections.
+        bytes = [bytes[0], 7, Math.min(127, Math.round(bytes[2] * GM_VOLUME_TRIM[channel]))];
+      }
+      if ([2, 7, 10, 11, 91].includes(bytes[1])) this.controllers.set(channel * 128 + bytes[1], bytes);
+    }
+    this.output?.send(bytes, (this.latency ? Math.max(this.clock(), at - this.latency) : at) * 1000);
     this.sentCount += 1;
     if (!this.tap) return at;
     // The take only listens: whatever goes wrong there, the band keeps playing.
@@ -431,7 +470,8 @@ export class MidiRenderer {
   playSolo(notes, channel) {
     this.cancelSolo();
     this.soloChannel = channel - 1;
-    this.solo = [...notes].sort((a, b) => a.on - b.on || Number(b.controller != null) - Number(a.controller != null));
+    this.solo = notes.filter((n) => !this.gm || !n.keyswitch)
+      .sort((a, b) => a.on - b.on || Number(b.controller != null) - Number(a.controller != null));
     this.soloUntil = Math.max(this.clock(), ...notes.map((n) => n.off ?? n.on));
     this.send([CONTROL_CHANGE | this.soloChannel, CC_EXPRESSION, SOLO_EXPRESSION], this.solo[0]?.on ?? this.clock());
     this.emitSolo(this.clock() + this.lookAhead);
@@ -573,7 +613,7 @@ export class MidiRenderer {
 
   play(channel, writtenNote, written, sectionId, onAbsolute, offAbsolute, now, keyswitch, kind = 'score', source, respondsTo) {
     const onTime = this.transport.timeOfAbsolute(onAbsolute, now);
-    const instrument = this.instruments[sectionId];
+    const instrument = this.gm ? null : this.instruments[sectionId];
     const note = this.pitchAt(channel, writtenNote, onAbsolute) + (instrument?.offset ?? 0);
     // Retrigger a repeated pitch explicitly, including a kick or snare
     // caught by a gesture. Other pitches of a piano chord remain untouched.
@@ -588,7 +628,7 @@ export class MidiRenderer {
       }
     }
     keyswitch ??= instrument?.keyswitch;
-    if (keyswitch != null && this.keyswitches.get(channel) !== keyswitch) {
+    if (!this.gm && keyswitch != null && this.keyswitches.get(channel) !== keyswitch) {
       this.keyswitches.set(channel, keyswitch);
       const keyOn = this.send([NOTE_ON | channel, keyswitch, instrument?.velocity ?? 80], onTime - KEYSWITCH_LEAD);
       this.send([NOTE_OFF | channel, keyswitch, 0], Math.max(keyOn + MIN_KEYSWITCH_SECONDS, onTime - KEYSWITCH_LEAD / 3));
@@ -697,5 +737,6 @@ export class MidiRenderer {
     if (this.access) this.access.onstatechange = null;
     this.access = null;
     this.output = null;
+    await this.local.dispose();
   }
 }

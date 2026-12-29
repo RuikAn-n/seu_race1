@@ -7,3 +7,8 @@ playwright-report/
 # Local source audio; the app plays the FLAC loops in public/audio/ (scripts/prepare_loops.py).
 *.wav
 /*.mp3
+
+# Local GeneralUser GS bank and runtime files from npm run prepare:windows
+/public/bank/*.sf2
+/public/bank/processor.js
+/public/bank/*-LICENSE.txt

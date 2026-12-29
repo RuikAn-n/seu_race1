@@ -7,6 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "prepare:windows": "node scripts/prepare-windows.js",
+    "build:windows": "npm run prepare:windows && vite build --outDir windows/dist/程序资源 && go build -trimpath -o windows/dist/启动模拟指挥.exe windows/launcher.go",
+    "pretest:e2e": "npm run prepare:windows",
     "preview": "vite preview",
     "test:e2e": "playwright test",
     "test": "node --test \"test/**/*.test.js\"",
@@ -22,7 +25,8 @@
     "abcjs": "^6.6.2",
     "lucide-react": "^1.63.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "spessasynth_lib": "4.4.13"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",

@@ -10,7 +10,8 @@ import { createStore } from '../lib/store.js';
 import { startAudioRecording } from '../export/AudioRecorder.js';
 import { createMidiRecording } from '../export/midiRecording.js';
 import { encodeWav } from '../export/wav.js';
-import { MidiRenderer } from '../renderers/MidiRenderer.js';
+import { isVirtualMidiSynth } from '../config/generalMidi.js';
+import { MidiRenderer, pickPort } from '../renderers/MidiRenderer.js';
 import { StemRenderer } from '../renderers/StemRenderer.js';
 import { createRuleEngine, validateRules } from '../rules/ruleEngine.js';
 import { PRESET_BY_ENGINE } from '../rules/presets.js';
@@ -99,6 +100,8 @@ const initialState = () => ({
   tooClose: false,
   tracks: TRACKS,
   midiSupported: MidiRenderer.supported,
+  windowsBand: false,
+  latencyMs: 0,
   midiPorts: [],
   midiPortId: null,
   midiConnecting: false,
@@ -255,33 +258,41 @@ export class ConductorSession {
 
   // ── sound engine ──────────────────────────────────────────────────────
 
-  /** 'stems' = bundled audio loops (works anywhere); 'midi' = big band via Web MIDI. */
-  async setEngine(engine) {
-    if (engine === this.state.engine || this.state.midiConnecting) return;
-    if (this.take) {
+  /** Both band modes share the score and transport. Only their outputs differ. */
+  async setEngine(engine, windowsBand = false) {
+    const sameEngine = engine === this.state.engine && windowsBand === this.state.windowsBand;
+    if (this.state.midiConnecting || (sameEngine && (!this.isBand || this.state.midiPortId))) return;
+    if (this.take || this.takeStarting) {
       this.store.setState({ audioNotice: '正在录制，请先停止录制再切换音源' });
       return;
     }
-
+    const midi = this.engines.midi;
+    let id;
     if (engine === 'midi') {
       this.store.setState({ midiConnecting: true, audioNotice: '' });
       try {
-        await this.engines.midi.connect();
-      } catch (error) {
-        console.error(error);
-        this.store.setState({ midiConnecting: false, audioNotice: 'MIDI 访问被拒绝，继续使用内置音轨' });
+        if (MidiRenderer.supported) await midi.connect(false);
+      } catch {
+        if (!windowsBand) {
+          this.store.setState({ midiConnecting: false, audioNotice: 'MIDI 访问被拒绝，请允许 MIDI 权限或改用本机合成' });
+          return;
+        }
+        // The local synthesizer requires no system MIDI.
+      }
+      const ports = midi.listPorts();
+      id = windowsBand
+        ? ports.find(isVirtualMidiSynth)?.id ?? midi.local.id
+        : pickPort(ports.filter((port) => !isVirtualMidiSynth(port)))?.id;
+      if (!id) {
+        this.store.setState({ midiConnecting: false, audioNotice: '没有可用的 MIDI 端口，请先启用 IAC 驱动程序。可改用 Windows 大乐队' });
         return;
       }
-      this.store.setState({ midiConnecting: false });
-      this.syncMidiPorts();
-      if (!this.engines.midi.portId) {
-        this.store.setState({ audioNotice: '没有可用的 MIDI 端口，请先启用 IAC 驱动程序。继续使用内置音轨' });
-        return;
-      }
+      if (id === midi.local.id && !(await this.prepareLocal())) return;
     }
-
-    if (this.state.isPlaying) this.stopPlayback(false);
+    if (this.playbackRun) this.stopPlayback(false);
     this.playbackRun = null;
+    if (engine === 'midi') midi.selectPort(id, windowsBand, this.savedLatency(id));
+    else if (midi.portId) midi.selectPort(null, false);
     this.ruleEngine.reset();
     this.participants.reset();
     this.sides.reset();
@@ -294,6 +305,11 @@ export class ConductorSession {
     this.transport.setDuration(LOOP_BY_ENGINE[engine]);
     this.store.setState({
       engine,
+      windowsBand,
+      midiConnecting: false,
+      midiPortId: midi.portId,
+      midiPorts: this.availablePorts(windowsBand),
+      latencyMs: Math.round(midi.latency * 1000),
       tracks,
       people: 1,
       guestPreview: null,
@@ -320,15 +336,49 @@ export class ConductorSession {
     this.setParam('tempo', tempoFor(engine), { force: true });
   }
 
-  selectMidiPort(id) {
+  savedLatency(id) {
+    try { return Number(localStorage.getItem('band.latency.' + id)) || 0; } catch { return 0; }
+  }
+
+  setLatency(ms) {
+    if (!this.state.windowsBand || this.playbackRun || this.take) return;
+    const midi = this.engines.midi;
+    midi.setLatency(ms);
+    const latencyMs = Math.round(midi.latency * 1000);
+    this.store.setState({ latencyMs });
+    try { localStorage.setItem('band.latency.' + midi.portId, String(latencyMs)); } catch { /* private mode */ }
+  }
+
+  availablePorts(windowsBand) {
+    const midi = this.engines.midi;
+    return windowsBand ? [...midi.listPorts(), { id: midi.local.id, name: midi.local.name }] : midi.listPorts();
+  }
+
+  async prepareLocal() {
+    this.store.setState({ midiConnecting: true, audioNotice: '正在加载 GeneralUser GS…' });
+    try {
+      await this.engines.midi.local.prepare();
+      return true;
+    } catch (error) {
+      console.error(error);
+      this.store.setState({ midiConnecting: false, audioNotice: '本机音色加载失败，请确认 bank 文件夹完整。源码运行请先执行 npm run prepare:windows' });
+      return false;
+    }
+  }
+
+  async selectMidiPort(id) {
+    if (this.take || this.takeStarting || this.state.midiConnecting) return;
+    const midi = this.engines.midi;
+    if (id === midi.local.id && !(await this.prepareLocal())) return;
     if (this.isBand && this.playbackRun) this.stopPlayback(false);
-    this.engines.midi.selectPort(id);
+    midi.selectPort(id, this.state.windowsBand, this.savedLatency(id));
+    this.store.setState({ midiConnecting: false, audioNotice: '', latencyMs: Math.round(midi.latency * 1000) });
     this.syncMidiPorts();
   }
 
   syncMidiPorts() {
     const midi = this.engines.midi;
-    this.store.setState({ midiPorts: midi.listPorts(), midiPortId: midi.portId });
+    this.store.setState({ midiPorts: this.availablePorts(this.state.windowsBand), midiPortId: midi.portId });
     if (this.state.engine === 'midi' && !midi.portId) {
       if (this.playbackRun) this.stopPlayback(false);
       this.store.setState({ audioNotice: 'MIDI 端口已断开，请重新选择' });
@@ -642,7 +692,7 @@ export class ConductorSession {
 
   /** `when` (context time) lets a count-in place the downbeat; `fromTop` rewinds first. */
   async startPlayback({ when: requested, fromTop = false } = {}) {
-    if (this.playbackRun || !this.state.selectedTrackIds.length) return;
+    if (this.state.midiConnecting || this.playbackRun || !this.state.selectedTrackIds.length) return;
     const renderer = this.renderer;
     const run = Symbol('playback');
     this.playbackRun = run;
@@ -1182,7 +1232,7 @@ export class ConductorSession {
    * sample as heard; the big band as a MIDI file of every note it is sent.
    */
   async startTake() {
-    if (this.take || this.takeStarting) return;
+    if (this.take || this.takeStarting || this.state.midiConnecting) return;
     this.takeStarting = true;
     try {
       if (this.isBand) {
@@ -1193,6 +1243,7 @@ export class ConductorSession {
           maxSeconds: MAX_TAKE_SECONDS,
           onLimit: () => this.store.setState({ audioNotice: `录音已满 ${MAX_TAKE_SECONDS / 60} 分钟，点「停止并下载」保存` }),
         });
+        for (const msg of midi.recordingSetup()) recording.add(msg, startedAt);
         midi.tap = (bytes, time) => recording.add(bytes, time);
         this.take = { kind: 'midi', recording, seconds: () => Math.min(midi.now - startedAt, MAX_TAKE_SECONDS) };
       } else {
